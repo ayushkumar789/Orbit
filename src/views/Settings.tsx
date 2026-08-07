@@ -1,0 +1,608 @@
+import { motion } from "framer-motion";
+import { useEffect, useState } from "react";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { save } from "@tauri-apps/plugin-dialog";
+import { AppIcon } from "../components/AppIcon";
+import { Card, CardLabel, gridStagger } from "../components/Card";
+import { api } from "../lib/api";
+import { fmtDur, themedColor } from "../lib/format";
+import { useOrbit } from "../lib/store";
+import type { ThemeSetting } from "../lib/types";
+
+const SWATCHES = [
+  "#5EEAD4", "#7DD3FC", "#A78BFA", "#F9A8D4",
+  "#FB7185", "#F5B85B", "#86EFAC", "#94A3B8",
+];
+
+export function Settings() {
+  const {
+    settings,
+    setSetting,
+    themeSetting,
+    setThemeSetting,
+    categories,
+    catById,
+    apps,
+    streaks,
+    theme,
+    refreshMeta,
+  } = useOrbit();
+
+  return (
+    <motion.div
+      variants={gridStagger}
+      initial="hidden"
+      animate="show"
+      className="grid grid-cols-12 gap-4 pb-8"
+    >
+      {/* Tracking */}
+      <Card className="col-span-6 p-5">
+        <CardLabel>Tracking</CardLabel>
+        <IdleThreshold
+          value={Number(settings["idle_threshold_secs"] ?? 60)}
+          onChange={(v) => setSetting("idle_threshold_secs", String(v))}
+        />
+        <AutostartRow />
+      </Card>
+
+      {/* Appearance */}
+      <Card className="col-span-6 p-5">
+        <CardLabel>Appearance</CardLabel>
+        <div className="mt-3 text-[13px] font-semibold">Theme</div>
+        <div className="relative mt-2 grid w-full grid-cols-3 rounded-xl border border-[var(--line)] bg-[color-mix(in_oklab,var(--bg)_55%,transparent)] p-1">
+          {(["dark", "light", "system"] as ThemeSetting[]).map((t) => (
+            <button
+              key={t}
+              onClick={() => setThemeSetting(t)}
+              className="btn relative rounded-lg px-3 py-1.5 text-[12px] font-bold capitalize"
+              style={{ color: themeSetting === t ? "var(--text)" : "var(--mist)" }}
+            >
+              {themeSetting === t && (
+                <motion.span
+                  layoutId="theme-pill"
+                  transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                  className="absolute inset-0 rounded-lg border border-[var(--line)] bg-[var(--panel-2)] shadow-md"
+                />
+              )}
+              <span className="relative">{t}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-2 text-[11px] text-[var(--mist)]">
+          System follows your Windows setting live.
+        </div>
+      </Card>
+
+      {/* Categories */}
+      <Card className="col-span-7 p-5">
+        <div className="flex items-center justify-between">
+          <CardLabel>Categories</CardLabel>
+          <span className="text-[11px] text-[var(--mist)]">
+            previews show colors as they appear in context
+          </span>
+        </div>
+        <CategoryManager />
+      </Card>
+
+      {/* Limits + goals */}
+      <div className="col-span-5 flex flex-col gap-4">
+        <Card className="p-5">
+          <CardLabel>Daily limits</CardLabel>
+          <LimitsManager />
+        </Card>
+        <Card className="p-5">
+          <CardLabel>Goals & streaks</CardLabel>
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <div className="text-[13px]">
+              <div className="font-semibold">Daily screen-time target</div>
+              <div className="text-[11px] text-[var(--mist)]">days under this build your streak</div>
+            </div>
+            <TargetInput
+              value={settings["streak_target_minutes"] ?? ""}
+              onCommit={async (v) => {
+                await setSetting("streak_target_minutes", v);
+                refreshMeta();
+              }}
+            />
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            <div className="rounded-xl border border-[var(--line)] px-4 py-3">
+              <div className="font-mono-num text-[22px] font-bold text-[var(--teal)]">
+                {streaks?.target_minutes != null ? `${streaks.under_target_days}d` : "—"}
+              </div>
+              <div className="text-[11px] text-[var(--mist)]">under target</div>
+            </div>
+            <div className="rounded-xl border border-[var(--line)] px-4 py-3">
+              <div className="font-mono-num text-[22px] font-bold text-[var(--violet)]">
+                {streaks ? `${streaks.focus_days}d` : "—"}
+              </div>
+              <div className="text-[11px] text-[var(--mist)]">daily focus</div>
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      {/* App categorization */}
+      <Card className="col-span-12 p-5">
+        <CardLabel>Apps</CardLabel>
+        <div className="mt-3 grid max-h-[300px] grid-cols-2 gap-x-6 gap-y-1 overflow-y-auto pr-2">
+          {[...apps.values()].map((app) => {
+            const cat = catById.get(app.category_id);
+            return (
+              <div key={app.id} className="row-hover flex items-center gap-2.5 px-2 py-1.5">
+                <AppIcon icon={app.icon} name={app.name} size={22} />
+                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</span>
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ background: themedColor(cat?.color ?? "#94A3B8", theme) }}
+                />
+                <select
+                  value={app.category_id}
+                  onChange={async (e) => {
+                    await api.setAppCategory(app.id, Number(e.target.value));
+                    refreshMeta();
+                  }}
+                  className="cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-xs font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            );
+          })}
+          {apps.size === 0 && (
+            <div className="col-span-2 rounded-xl border border-dashed border-[var(--line)] px-4 py-5 text-center text-xs text-[var(--mist)]">
+              Apps appear here once Orbit has tracked them.
+            </div>
+          )}
+        </div>
+      </Card>
+
+      {/* Data */}
+      <Card className="col-span-6 p-5">
+        <CardLabel>Export</CardLabel>
+        <div className="mt-2 text-[13px] text-[var(--mist)]">
+          Full session history, straight from the local database.
+        </div>
+        <div className="mt-3 flex gap-2.5">
+          <ExportButton format="csv" />
+          <ExportButton format="json" />
+        </div>
+      </Card>
+
+      <DangerZone />
+    </motion.div>
+  );
+}
+
+/* ---------- pieces ---------- */
+
+function IdleThreshold({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  const [local, setLocal] = useState(value);
+  useEffect(() => setLocal(value), [value]);
+  return (
+    <div className="mt-3">
+      <div className="flex items-center justify-between text-[13px]">
+        <div>
+          <div className="font-semibold">Idle threshold</div>
+          <div className="text-[11px] text-[var(--mist)]">
+            stop counting after this much inactivity
+          </div>
+        </div>
+        <span className="font-mono-num rounded-lg border border-[var(--line)] px-2.5 py-1 text-xs font-bold text-[var(--teal)]">
+          {local}s
+        </span>
+      </div>
+      <input
+        type="range"
+        min={15}
+        max={600}
+        step={15}
+        value={local}
+        onChange={(e) => setLocal(Number(e.target.value))}
+        onMouseUp={() => onChange(local)}
+        onTouchEnd={() => onChange(local)}
+        className="mt-2 w-full"
+      />
+    </div>
+  );
+}
+
+function AutostartRow() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    isEnabled().then(setOn).catch(() => {});
+  }, []);
+  return (
+    <div className="mt-4 flex items-center justify-between text-[13px]">
+      <div>
+        <div className="font-semibold">Start with Windows</div>
+        <div className="text-[11px] text-[var(--mist)]">Orbit launches to the tray at login</div>
+      </div>
+      <Toggle
+        on={on}
+        onChange={async (v) => {
+          setOn(v);
+          try {
+            if (v) await enable();
+            else await disable();
+          } catch {
+            setOn(!v);
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      onClick={() => onChange(!on)}
+      className="relative h-6 w-11 rounded-full transition-colors duration-200"
+      style={{ background: on ? "var(--teal)" : "var(--line)" }}
+      role="switch"
+      aria-checked={on}
+    >
+      <motion.span
+        className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-md"
+        animate={{ left: on ? 22 : 2 }}
+        transition={{ type: "spring", stiffness: 500, damping: 32 }}
+      />
+    </button>
+  );
+}
+
+function CategoryManager() {
+  const { categories, theme, refreshMeta } = useOrbit();
+  const [newName, setNewName] = useState("");
+  const [newColor, setNewColor] = useState(SWATCHES[2]);
+
+  return (
+    <div className="mt-3 flex flex-col gap-1.5">
+      {categories.map((cat) => (
+        <CategoryRow key={cat.id} id={cat.id} theme={theme} />
+      ))}
+      <div className="mt-2 flex items-center gap-2 rounded-xl border border-dashed border-[var(--line)] px-3 py-2.5">
+        <ColorDots value={newColor} onChange={setNewColor} />
+        <input
+          value={newName}
+          onChange={(e) => setNewName(e.target.value)}
+          placeholder="New category…"
+          className="min-w-0 flex-1 bg-transparent text-[13px] font-semibold outline-none placeholder:text-[var(--mist)]"
+        />
+        <button
+          disabled={!newName.trim()}
+          onClick={async () => {
+            await api.createCategory(newName.trim(), newColor);
+            setNewName("");
+            refreshMeta();
+          }}
+          className="btn rounded-full bg-[var(--teal)] px-3 py-1 text-[11px] font-bold text-[#0b0f19] disabled:opacity-35"
+        >
+          Add
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function CategoryRow({ id, theme }: { id: number; theme: "dark" | "light" }) {
+  const { catById, refreshMeta } = useOrbit();
+  const cat = catById.get(id);
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(cat?.name ?? "");
+  if (!cat) return null;
+  const color = themedColor(cat.color, theme);
+
+  return (
+    <div className="row-hover flex items-center gap-3 px-2 py-2">
+      {/* live in-context preview: chip + label + sample bar, exactly as used in views */}
+      <span
+        className="h-3 w-3 shrink-0 rounded-[4px]"
+        style={{
+          background: color,
+          boxShadow: theme === "dark" ? `0 0 8px ${cat.color}66` : "none",
+        }}
+      />
+      <div className="min-w-0 flex-1">
+        {editing && !cat.is_system ? (
+          <input
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={async () => {
+              setEditing(false);
+              if (name.trim() && name !== cat.name) {
+                await api.updateCategory(cat.id, name.trim(), cat.color);
+                refreshMeta();
+              }
+            }}
+            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+            className="w-full bg-transparent text-[13px] font-semibold outline-none"
+          />
+        ) : (
+          <button
+            className="block w-full truncate text-left text-[13px] font-semibold"
+            onClick={() => !cat.is_system && (setName(cat.name), setEditing(true))}
+            title={cat.is_system ? "Built-in category" : "Click to rename"}
+          >
+            {cat.name}
+            {cat.is_system && (
+              <span className="ml-2 text-[10px] font-bold uppercase tracking-wider text-[var(--mist)] opacity-70">
+                built-in
+              </span>
+            )}
+          </button>
+        )}
+        <div className="mt-1 h-1 w-full max-w-[130px] overflow-hidden rounded-full bg-[var(--track)]">
+          <div className="h-full w-[62%] rounded-full" style={{ background: color }} />
+        </div>
+      </div>
+      <ColorDots
+        value={cat.color}
+        onChange={async (c) => {
+          await api.updateCategory(cat.id, cat.name, c);
+          refreshMeta();
+        }}
+      />
+      {!cat.is_system && (
+        <button
+          onClick={async () => {
+            await api.deleteCategory(cat.id);
+            refreshMeta();
+          }}
+          className="btn grid h-6 w-6 shrink-0 place-items-center rounded-full text-[var(--mist)] hover:text-[var(--danger)]"
+          title="Delete (apps move to System & Other)"
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10">
+            <path d="M1 1l8 8M9 1L1 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function ColorDots({ value, onChange }: { value: string; onChange: (c: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative shrink-0">
+      <button
+        onClick={() => setOpen(!open)}
+        className="btn h-5 w-5 rounded-full border-2 border-[var(--line)]"
+        style={{ background: value }}
+        title="Change color"
+      />
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.9, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            className="absolute right-0 top-7 z-20 grid grid-cols-4 gap-1.5 rounded-xl border border-[var(--line)] bg-[var(--panel)] p-2 shadow-xl"
+          >
+            {SWATCHES.map((c) => (
+              <button
+                key={c}
+                onClick={() => {
+                  onChange(c);
+                  setOpen(false);
+                }}
+                className="btn h-5 w-5 rounded-full"
+                style={{
+                  background: c,
+                  outline: c === value ? "2px solid var(--text)" : "none",
+                  outlineOffset: 1,
+                }}
+              />
+            ))}
+          </motion.div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function LimitsManager() {
+  const { limits, apps, catById, categories, refreshMeta } = useOrbit();
+  const [kind, setKind] = useState<"app" | "category">("app");
+  const [targetId, setTargetId] = useState<number | "">("");
+  const [minutes, setMinutes] = useState("");
+
+  const nameFor = (l: { kind: string; target_id: number }) =>
+    l.kind === "app"
+      ? (apps.get(l.target_id)?.name ?? "Unknown app")
+      : (catById.get(l.target_id)?.name ?? "Unknown category");
+
+  return (
+    <div className="mt-3 flex flex-col gap-1.5">
+      {limits.length === 0 && (
+        <div className="rounded-xl border border-dashed border-[var(--line)] px-3 py-3 text-center text-[11px] text-[var(--mist)]">
+          No limits set — Orbit stays quiet unless you ask.
+        </div>
+      )}
+      {limits.map((l) => (
+        <div key={l.id} className="row-hover flex items-center gap-2 px-2 py-1.5 text-[13px]">
+          <span className="min-w-0 flex-1 truncate font-semibold">{nameFor(l)}</span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--mist)]">
+            {l.kind}
+          </span>
+          <span className="font-mono-num text-xs text-[var(--amber)]">{fmtDur(l.minutes * 60)}/day</span>
+          <button
+            onClick={async () => {
+              await api.deleteLimit(l.id);
+              refreshMeta();
+            }}
+            className="btn grid h-6 w-6 place-items-center rounded-full text-[var(--mist)] hover:text-[var(--danger)]"
+          >
+            <svg width="9" height="9" viewBox="0 0 10 10">
+              <path d="M1 1l8 8M9 1L1 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+      ))}
+      <div className="mt-1 flex items-center gap-2">
+        <select
+          value={kind}
+          onChange={(e) => {
+            setKind(e.target.value as "app" | "category");
+            setTargetId("");
+          }}
+          className="rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1.5 text-xs font-semibold"
+        >
+          <option value="app">App</option>
+          <option value="category">Category</option>
+        </select>
+        <select
+          value={targetId}
+          onChange={(e) => setTargetId(Number(e.target.value))}
+          className="min-w-0 flex-1 rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1.5 text-xs font-semibold"
+        >
+          <option value="">Choose…</option>
+          {kind === "app"
+            ? [...apps.values()].map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))
+            : categories
+                .filter((c) => c.name !== "Focus")
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+        </select>
+        <input
+          value={minutes}
+          onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))}
+          placeholder="min"
+          className="font-mono-num w-14 rounded-lg border border-[var(--line)] bg-transparent px-2 py-1.5 text-center text-xs font-semibold outline-none"
+        />
+        <button
+          disabled={targetId === "" || !minutes}
+          onClick={async () => {
+            await api.setLimit(kind, Number(targetId), Number(minutes));
+            setMinutes("");
+            setTargetId("");
+            refreshMeta();
+          }}
+          className="btn rounded-full bg-[var(--amber)] px-3 py-1.5 text-[11px] font-bold text-[#241503] disabled:opacity-35"
+        >
+          Set
+        </button>
+      </div>
+      <div className="text-[10px] text-[var(--mist)]">
+        One notification when crossed — never nagging, never blocking.
+      </div>
+    </div>
+  );
+}
+
+function TargetInput({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (v: string) => void;
+}) {
+  const [local, setLocal] = useState(value);
+  useEffect(() => setLocal(value), [value]);
+  return (
+    <div className="flex items-center gap-1.5">
+      <input
+        value={local}
+        onChange={(e) => setLocal(e.target.value.replace(/\D/g, ""))}
+        onBlur={() => local !== value && onCommit(local)}
+        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        placeholder="—"
+        className="font-mono-num w-16 rounded-lg border border-[var(--line)] bg-transparent px-2 py-1.5 text-center text-sm font-bold outline-none focus:border-[var(--teal)]"
+      />
+      <span className="text-[11px] text-[var(--mist)]">min</span>
+    </div>
+  );
+}
+
+function ExportButton({ format }: { format: "csv" | "json" }) {
+  const [state, setState] = useState<"idle" | "done">("idle");
+  return (
+    <button
+      onClick={async () => {
+        const path = await save({
+          defaultPath: `orbit-export.${format}`,
+          filters: [{ name: format.toUpperCase(), extensions: [format] }],
+        });
+        if (path) {
+          await api.exportData(format, path);
+          setState("done");
+          setTimeout(() => setState("idle"), 2000);
+        }
+      }}
+      className="btn rounded-xl border border-[var(--line)] bg-[var(--panel-2)] px-4 py-2 text-[13px] font-bold"
+    >
+      {state === "done" ? "Saved ✓" : `Export ${format.toUpperCase()}`}
+    </button>
+  );
+}
+
+function DangerZone() {
+  const { refreshAll } = useOrbit();
+  const [arm, setArm] = useState(false);
+
+  useEffect(() => {
+    if (!arm) return;
+    const t = setTimeout(() => setArm(false), 5000);
+    return () => clearTimeout(t);
+  }, [arm]);
+
+  return (
+    <Card className="col-span-6 border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] p-5">
+      <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--danger)]">
+        Danger zone
+      </div>
+      <div className="mt-2 text-[13px] text-[var(--mist)]">
+        Erases every session, app, and limit. Settings and categories stay.
+      </div>
+      <div className="mt-3 flex items-center gap-3">
+        {!arm ? (
+          <button
+            onClick={() => setArm(true)}
+            className="btn rounded-xl border border-[color-mix(in_oklab,var(--danger)_45%,transparent)] px-4 py-2 text-[13px] font-bold text-[var(--danger)]"
+          >
+            Clear all data…
+          </button>
+        ) : (
+          <motion.div
+            initial={{ opacity: 0, x: -8 }}
+            animate={{ opacity: 1, x: 0 }}
+            className="flex items-center gap-2.5"
+          >
+            <span className="text-[12px] font-semibold text-[var(--danger)]">
+              Really erase everything?
+            </span>
+            <button
+              onClick={async () => {
+                await api.clearAllData();
+                setArm(false);
+                refreshAll();
+              }}
+              className="btn rounded-xl bg-[var(--danger)] px-4 py-2 text-[13px] font-bold text-white"
+            >
+              Yes, erase
+            </button>
+            <button
+              onClick={() => setArm(false)}
+              className="btn rounded-xl border border-[var(--line)] px-4 py-2 text-[13px] font-bold text-[var(--mist)]"
+            >
+              Keep it
+            </button>
+          </motion.div>
+        )}
+      </div>
+    </Card>
+  );
+}

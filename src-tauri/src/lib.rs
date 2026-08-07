@@ -1,0 +1,132 @@
+mod appinfo;
+mod commands;
+mod db;
+mod tracker;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Listener, Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+use tracker::Shared;
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        win.show().ok();
+        win.unminimize().ok();
+        win.set_focus().ok();
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None::<Vec<&str>>,
+        ))
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&data_dir)?;
+            let conn = db::open(&data_dir.join("orbit.db"));
+
+            let idle = db::get_setting(&conn, "idle_threshold_secs")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(60);
+
+            app.manage(Shared {
+                db: Mutex::new(conn),
+                paused: AtomicBool::new(false),
+                idle_threshold_secs: AtomicU64::new(idle),
+                focus_started: Mutex::new(None),
+                snapshot: Mutex::new(Default::default()),
+            });
+
+            // Tray
+            let open_i = MenuItem::with_id(app, "open", "Open Orbit", true, None::<&str>)?;
+            let pause_i =
+                CheckMenuItem::with_id(app, "pause", "Pause tracking", true, false, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit Orbit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_i, &pause_i, &quit_i])?;
+
+            let pause_for_menu = pause_i.clone();
+            let tray = TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("Orbit — tracking your day")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "open" => show_main(app),
+                    "quit" => app.exit(0),
+                    "pause" => {
+                        let paused = pause_for_menu.is_checked().unwrap_or(false);
+                        app.state::<Shared>().paused.store(paused, Ordering::Relaxed);
+                        app.emit("orbit://paused", paused).ok();
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Keep the tray check state + tooltip in sync when the UI toggles pause.
+            app.listen("orbit://paused", move |event| {
+                if let Ok(paused) = serde_json::from_str::<bool>(event.payload()) {
+                    pause_i.set_checked(paused).ok();
+                    tray.set_tooltip(Some(if paused {
+                        "Orbit — tracking paused"
+                    } else {
+                        "Orbit — tracking your day"
+                    }))
+                    .ok();
+                }
+            });
+
+            tracker::spawn(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window hides to tray; tracking keeps running.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                window.hide().ok();
+                api.prevent_close();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_snapshot,
+            commands::get_today,
+            commands::get_days,
+            commands::list_apps,
+            commands::set_app_category,
+            commands::list_categories,
+            commands::create_category,
+            commands::update_category,
+            commands::delete_category,
+            commands::get_app_detail,
+            commands::list_limits,
+            commands::set_limit,
+            commands::delete_limit,
+            commands::get_settings,
+            commands::set_setting,
+            commands::set_paused,
+            commands::start_focus,
+            commands::stop_focus,
+            commands::get_streaks,
+            commands::export_data,
+            commands::clear_all_data,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Orbit");
+}

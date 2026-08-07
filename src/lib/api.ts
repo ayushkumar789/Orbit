@@ -1,0 +1,43 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  AppDetail,
+  AppOut,
+  CategoryOut,
+  DaySummary,
+  LimitOut,
+  Snapshot,
+  Streaks,
+  TodayData,
+} from "./types";
+
+export const api = {
+  getSnapshot: () => invoke<Snapshot>("get_snapshot"),
+  getToday: () => invoke<TodayData>("get_today"),
+  getDays: (startDate: string, numDays: number) =>
+    invoke<DaySummary[]>("get_days", { startDate, numDays }),
+  listApps: () => invoke<AppOut[]>("list_apps"),
+  setAppCategory: (appId: number, categoryId: number) =>
+    invoke<void>("set_app_category", { appId, categoryId }),
+  listCategories: () => invoke<CategoryOut[]>("list_categories"),
+  createCategory: (name: string, color: string) =>
+    invoke<number>("create_category", { name, color }),
+  updateCategory: (categoryId: number, name: string, color: string) =>
+    invoke<void>("update_category", { categoryId, name, color }),
+  deleteCategory: (categoryId: number) =>
+    invoke<void>("delete_category", { categoryId }),
+  getAppDetail: (appId: number) => invoke<AppDetail>("get_app_detail", { appId }),
+  listLimits: () => invoke<LimitOut[]>("list_limits"),
+  setLimit: (kind: "app" | "category", targetId: number, minutes: number) =>
+    invoke<void>("set_limit", { kind, targetId, minutes }),
+  deleteLimit: (limitId: number) => invoke<void>("delete_limit", { limitId }),
+  getSettings: () => invoke<Record<string, string>>("get_settings"),
+  setSetting: (key: string, value: string) =>
+    invoke<void>("set_setting", { key, value }),
+  setPaused: (paused: boolean) => invoke<void>("set_paused", { paused }),
+  startFocus: () => invoke<number>("start_focus"),
+  stopFocus: () => invoke<void>("stop_focus"),
+  getStreaks: () => invoke<Streaks>("get_streaks"),
+  exportData: (format: "csv" | "json", path: string) =>
+    invoke<string>("export_data", { format, path }),
+  clearAllData: () => invoke<void>("clear_all_data"),
+};
