@@ -2,11 +2,11 @@ import { motion } from "framer-motion";
 import { useEffect, useMemo, useState } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { BiteCard } from "../components/BiteCard";
-import { Card, CardLabel, gridStagger } from "../components/Card";
+import { Card, CardLabel, cardEnter, gridStagger } from "../components/Card";
 import { CountUp } from "../components/CountUp";
 import { DayRing } from "../components/DayRing";
 import { api } from "../lib/api";
-import { fmtClock, fmtDur, themedColor } from "../lib/format";
+import { fmtClock, fmtDur, themedColor, todayISO } from "../lib/format";
 import { useOrbit } from "../lib/store";
 
 const WEIGHTS: Record<string, number> = {
@@ -20,7 +20,28 @@ const WEIGHTS: Record<string, number> = {
   Gaming: 0,
 };
 
-export function Today({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
+/* ── Row-1 geometry ──
+   The ring floats free on the page background, centered in its row. Each
+   column's inner edge sits GAP_X from the ring center, and the four tiles bite
+   a concave arc of radius ARC_R — a circle concentric with the ring, clearing
+   its 189px hour labels. With 212px tall tiles ((ROW_H - 16) / 2) split by a
+   16px gutter centered on the ring, that circle crosses each tile's inner edge
+   CUT_Y from the bitten corner and its horizontal edge CUT_X along — so the
+   numbers below are one consistent solution, not independent knobs. */
+const RING = 392;
+const ROW_H = 440;
+const GAP_X = 140;
+const ARC_R = 204;
+const CUT_X = 64;
+const CUT_Y = 140;
+
+export function Today({
+  onOpenApp,
+  onOpenDay,
+}: {
+  onOpenApp: (appId: number) => void;
+  onOpenDay: (date: string) => void;
+}) {
   const { snapshot, today, apps, catById, categories, streaks, theme, paused } = useOrbit();
   const [now, setNow] = useState(() => Date.now() / 1000);
 
@@ -89,52 +110,136 @@ export function Today({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
       animate="show"
       className="grid grid-cols-12 gap-4 pb-8"
     >
-      {/* ── Row 1: ring + interlocked tiles ──
-          Fixed geometry: the ring (size 392, outer edge ≈178) is pinned 24px
-          from its card's right edge, so its center sits 220px in. The tile
-          stack overlaps 96px into the ring card; with the 16px grid gap the
-          tiles' left edge is 140px from the ring center. The bite arcs use
-          radius 204 — a circle concentric with the ring — crossing the tile
-          edges at x=64 / y=140. */}
-      <Card className="col-span-7 relative h-[440px] overflow-hidden py-5 pl-6">
-        <div className="flex h-full flex-col justify-between py-2">
-          <div>
-            <CardLabel>Shape of the day</CardLabel>
-            <div className="mt-1 text-[13px] text-[var(--mist)]">
-              {new Date().toLocaleDateString([], {
-                weekday: "long",
-                month: "long",
-                day: "numeric",
-              })}
-            </div>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            {(today?.cat_totals ?? []).slice(0, 4).map(([catId]) => {
-              const cat = catById.get(catId);
-              if (!cat) return null;
-              return (
-                <div key={catId} className="flex items-center gap-2 text-[11px] font-medium text-[var(--mist)]">
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{
-                      background: themedColor(cat.color, theme),
-                      boxShadow: theme === "dark" ? `0 0 6px ${cat.color}66` : "none",
-                    }}
-                  />
-                  {cat.name}
-                </div>
-              );
-            })}
-          </div>
+      {/* ── Caption: date + the legend the old ring card used to carry ── */}
+      <motion.div
+        variants={cardEnter}
+        className="col-span-12 flex items-end justify-between px-1"
+      >
+        <div className="text-[13px] font-semibold text-[var(--mist)]">
+          {new Date().toLocaleDateString([], {
+            weekday: "long",
+            month: "long",
+            day: "numeric",
+          })}
         </div>
-        <div className="absolute right-6 top-1/2 -translate-y-1/2">
+        <div className="flex items-center gap-3.5">
+          {(today?.cat_totals ?? []).slice(0, 5).map(([catId]) => {
+            const cat = catById.get(catId);
+            if (!cat) return null;
+            return (
+              <div
+                key={catId}
+                className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--mist)]"
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{
+                    background: themedColor(cat.color, theme),
+                    boxShadow: theme === "dark" ? `0 0 6px ${cat.color}66` : "none",
+                  }}
+                />
+                {cat.name}
+              </div>
+            );
+          })}
+        </div>
+      </motion.div>
+
+      {/* ── Row 1: the ring floats bare on the page, flanked by four tiles
+             whose inner corners are bitten by its own circle. ── */}
+      <div className="relative col-span-12" style={{ height: ROW_H }}>
+        <div
+          className="absolute inset-y-0 left-0 flex flex-col gap-4"
+          style={{ right: `calc(50% + ${GAP_X}px)` }}
+        >
+          <BiteCard corner="br" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
+            {/* padding on the bitten side keeps text clear of the arc */}
+            <div className="flex h-full flex-col p-5 pr-9">
+              <CardLabel>Right now</CardLabel>
+              {paused || snapshot.state === "paused" ? (
+                <div className="mt-3 flex items-center gap-3">
+                  <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--line)] text-[var(--mist)]">
+                    <PauseGlyph />
+                  </span>
+                  <div>
+                    <div className="text-[15px] font-bold">Tracking paused</div>
+                    <div className="text-xs text-[var(--mist)]">resume from the titlebar or tray</div>
+                  </div>
+                </div>
+              ) : snapshot.state === "idle" ? (
+                <div className="mt-3 flex items-center gap-3">
+                  <span className="grid h-9 w-9 place-items-center rounded-xl bg-[color-mix(in_oklab,var(--amber)_16%,transparent)] text-[var(--amber)]">
+                    <MoonGlyph />
+                  </span>
+                  <div>
+                    <div className="text-[15px] font-bold">Away from keyboard</div>
+                    <div className="text-xs text-[var(--mist)]">idle time isn't counted</div>
+                  </div>
+                </div>
+              ) : snapshot.app_name ? (
+                <div className="mt-3 flex items-start gap-3">
+                  <AppIcon icon={snapshot.app_icon} name={snapshot.app_name} size={36} />
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-bold">{snapshot.app_name}</div>
+                    <div className="max-w-[240px] truncate text-xs text-[var(--mist)]">
+                      {snapshot.window_title || "—"}
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--teal)]">
+                      <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--teal)]" />
+                      <span className="font-mono-num">
+                        <CountUp value={sessionElapsed} render={(v) => fmtDur(v)} />
+                      </span>
+                      <span className="font-medium text-[var(--mist)]">this session</span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-3 text-sm text-[var(--mist)]">Warming up…</div>
+              )}
+            </div>
+          </BiteCard>
+
+          <BiteCard corner="tr" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
+            {/* bite is top-right, so this one reads from the bottom up */}
+            <div className="flex h-full flex-col justify-end p-5 pt-7">
+              <CardLabel>Productivity</CardLabel>
+              <div className="mt-1.5 font-mono-num text-[28px] font-bold text-[var(--teal)]">
+                <CountUp value={stats?.score ?? 0} render={(v) => `${Math.round(v)}`} />
+                <span className="text-[18px]">%</span>
+              </div>
+              <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--track)]">
+                <motion.div
+                  className="h-full rounded-full"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, var(--teal), color-mix(in oklab, var(--teal) 55%, white))",
+                  }}
+                  initial={{ width: 0 }}
+                  animate={{ width: `${Math.min(100, stats?.score ?? 0)}%` }}
+                  transition={{ type: "spring", stiffness: 80, damping: 20 }}
+                />
+              </div>
+              <div className="mt-1.5 text-xs text-[var(--mist)]">weighted by category</div>
+            </div>
+          </BiteCard>
+        </div>
+
+        <motion.button
+          variants={cardEnter}
+          onClick={() => onOpenDay(todayISO())}
+          whileHover={{ scale: 1.015 }}
+          whileTap={{ scale: 0.99 }}
+          title="See every session from today"
+          className="btn group absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2"
+          style={{ width: RING, height: RING }}
+        >
           <DayRing
             sessions={today?.sessions ?? []}
             apps={apps}
             catById={catById}
             focusCatColor={focusColor}
             theme={theme}
-            size={392}
+            size={RING}
           >
             <div className="font-mono-num text-[34px] font-bold leading-none tracking-tight">
               <CountUp value={snapshot.today_total_secs} render={(v) => fmtDur(v)} />
@@ -142,130 +247,87 @@ export function Today({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
             <div className="mt-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--mist)]">
               tracked today
             </div>
+            <div className="mt-2 text-[11px] font-semibold text-[var(--teal)] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+              open the full day →
+            </div>
           </DayRing>
-        </div>
-      </Card>
+        </motion.button>
 
-      <div className="relative z-10 col-span-5 -ml-24 flex h-[440px] flex-col gap-4">
-        <BiteCard corner="bl" arcRadius={204} cutX={64} cutY={140} className="min-h-0 flex-1">
-          <div className="flex h-full flex-col p-5 pl-7">
-            <CardLabel>Right now</CardLabel>
-            {paused || snapshot.state === "paused" ? (
-              <div className="mt-3 flex items-center gap-3">
-                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[var(--line)] text-[var(--mist)]">
-                  <PauseGlyph />
-                </span>
-                <div>
-                  <div className="text-[15px] font-bold">Tracking paused</div>
-                  <div className="text-xs text-[var(--mist)]">resume from the titlebar or tray</div>
-                </div>
+        <div
+          className="absolute inset-y-0 right-0 flex flex-col gap-4"
+          style={{ left: `calc(50% + ${GAP_X}px)` }}
+        >
+          <BiteCard corner="bl" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
+            <div className="flex h-full flex-col p-5 pl-10">
+              <div className="flex items-start justify-between">
+                <CardLabel>Focus</CardLabel>
+                <FocusButton />
               </div>
-            ) : snapshot.state === "idle" ? (
-              <div className="mt-3 flex items-center gap-3">
-                <span className="grid h-9 w-9 place-items-center rounded-xl bg-[color-mix(in_oklab,var(--amber)_16%,transparent)] text-[var(--amber)]">
-                  <MoonGlyph />
-                </span>
-                <div>
-                  <div className="text-[15px] font-bold">Away from keyboard</div>
-                  <div className="text-xs text-[var(--mist)]">idle time isn't counted</div>
-                </div>
+              <div className="mt-2 font-mono-num text-[28px] font-bold text-[var(--violet)]">
+                <CountUp value={focusTotal} render={(v) => fmtDur(v)} />
               </div>
-            ) : snapshot.app_name ? (
-              <div className="mt-3 flex items-start gap-3">
-                <AppIcon icon={snapshot.app_icon} name={snapshot.app_name} size={36} />
-                <div className="min-w-0">
-                  <div className="truncate text-[15px] font-bold">{snapshot.app_name}</div>
-                  <div className="max-w-[220px] truncate text-xs text-[var(--mist)]">
-                    {snapshot.window_title || "—"}
-                  </div>
-                  <div className="mt-1.5 flex items-center gap-1.5 text-xs font-semibold text-[var(--teal)]">
-                    <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--teal)]" />
-                    <span className="font-mono-num">
-                      <CountUp value={sessionElapsed} render={(v) => fmtDur(v)} />
+              <div className="mt-1 text-xs text-[var(--mist)]">
+                {snapshot.focus_started ? (
+                  <>
+                    in session{" "}
+                    <span className="font-mono-num font-semibold text-[var(--violet)]">
+                      {fmtDur(focusElapsed)}
                     </span>
-                    <span className="font-medium text-[var(--mist)]">this session</span>
+                  </>
+                ) : today && today.longest_focus_stretch > 0 ? (
+                  <>
+                    longest stretch{" "}
+                    <span className="font-mono-num font-semibold">
+                      {fmtDur(today.longest_focus_stretch)}
+                    </span>
+                  </>
+                ) : (
+                  "no focus session yet"
+                )}
+              </div>
+            </div>
+          </BiteCard>
+
+          <BiteCard corner="tl" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
+            <div className="flex h-full flex-col justify-end p-5 pl-12">
+              <CardLabel>Top category</CardLabel>
+              {topCat?.cat ? (
+                <div className="mt-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="h-3.5 w-3.5 rounded-full"
+                      style={{
+                        background: themedColor(topCat.cat.color, theme),
+                        boxShadow: theme === "dark" ? `0 0 10px ${topCat.cat.color}88` : "none",
+                      }}
+                    />
+                    <span className="text-[17px] font-bold">{topCat.cat.name}</span>
+                  </div>
+                  <div
+                    className="mt-1 font-mono-num text-[26px] font-bold"
+                    style={{ color: themedColor(topCat.cat.color, theme) }}
+                  >
+                    <CountUp value={topCat.secs} render={(v) => fmtDur(v)} />
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--track)]">
+                    <motion.div
+                      className="h-full rounded-full"
+                      style={{ background: themedColor(topCat.cat.color, theme) }}
+                      initial={{ width: 0 }}
+                      animate={{ width: `${Math.round((100 * topCat.secs) / catTotal)}%` }}
+                      transition={{ type: "spring", stiffness: 90, damping: 20 }}
+                    />
                   </div>
                 </div>
-              </div>
-            ) : (
-              <div className="mt-3 text-sm text-[var(--mist)]">Warming up…</div>
-            )}
-          </div>
-        </BiteCard>
-
-        <BiteCard corner="tl" arcRadius={204} cutX={64} cutY={140} className="min-h-0 flex-1">
-          <div className="flex h-full flex-col justify-between p-5 pl-24">
-            <CardLabel>Top category</CardLabel>
-            {topCat?.cat ? (
-              <div className="mt-2">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className="h-3.5 w-3.5 rounded-full"
-                    style={{
-                      background: themedColor(topCat.cat.color, theme),
-                      boxShadow: theme === "dark" ? `0 0 10px ${topCat.cat.color}88` : "none",
-                    }}
-                  />
-                  <span className="text-[17px] font-bold">{topCat.cat.name}</span>
-                </div>
-                <div className="mt-1 font-mono-num text-[26px] font-bold" style={{ color: themedColor(topCat.cat.color, theme) }}>
-                  <CountUp value={topCat.secs} render={(v) => fmtDur(v)} />
-                </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--track)]">
-                  <motion.div
-                    className="h-full rounded-full"
-                    style={{ background: themedColor(topCat.cat.color, theme) }}
-                    initial={{ width: 0 }}
-                    animate={{ width: `${Math.round((100 * topCat.secs) / catTotal)}%` }}
-                    transition={{ type: "spring", stiffness: 90, damping: 20 }}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="mt-2 text-sm text-[var(--mist)]">Nothing tracked yet today</div>
-            )}
-          </div>
-        </BiteCard>
+              ) : (
+                <div className="mt-2 text-sm text-[var(--mist)]">Nothing tracked yet today</div>
+              )}
+            </div>
+          </BiteCard>
+        </div>
       </div>
 
       {/* ── Row 2: stat tiles ── */}
-      <StatTile
-        className="col-span-3"
-        label="Productivity"
-        accent="var(--teal)"
-        value={
-          <CountUp value={stats?.score ?? 0} render={(v) => `${Math.round(v)}`} />
-        }
-        suffix="%"
-        sub="weighted by category"
-        progress={stats?.score ?? 0}
-      />
-      <Card className="col-span-3 p-5">
-        <div className="flex items-start justify-between">
-          <CardLabel>Focus</CardLabel>
-          <FocusButton />
-        </div>
-        <div className="mt-2 font-mono-num text-[28px] font-bold text-[var(--violet)]">
-          <CountUp value={focusTotal} render={(v) => fmtDur(v)} />
-        </div>
-        <div className="mt-1 text-xs text-[var(--mist)]">
-          {snapshot.focus_started ? (
-            <>
-              in session{" "}
-              <span className="font-mono-num font-semibold text-[var(--violet)]">
-                {fmtDur(focusElapsed)}
-              </span>
-            </>
-          ) : today && today.longest_focus_stretch > 0 ? (
-            <>
-              longest stretch{" "}
-              <span className="font-mono-num font-semibold">{fmtDur(today.longest_focus_stretch)}</span>
-            </>
-          ) : (
-            "no focus session yet"
-          )}
-        </div>
-      </Card>
       <StatTile
         className="col-span-3"
         label="Busiest time"
@@ -289,6 +351,28 @@ export function Today({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
         accent="#7DD3FC"
         value={<CountUp value={today?.context_switches ?? 0} />}
         sub="app-to-app hops today"
+      />
+      <StatTile
+        className="col-span-3"
+        label="Day started"
+        accent="var(--violet)"
+        value={
+          today?.first_activity ? (
+            fmtClock(today.first_activity)
+          ) : (
+            <span className="text-[var(--mist)]">—</span>
+          )
+        }
+        sub="first tracked activity"
+      />
+      <StatTile
+        className="col-span-3"
+        label="Active vs idle"
+        accent="var(--teal)"
+        value={<CountUp value={stats?.activePct ?? 0} render={(v) => `${Math.round(v)}`} />}
+        suffix="%"
+        sub="of time since day start"
+        progress={stats?.activePct ?? 0}
       />
 
       {/* ── Row 3 ── */}
@@ -371,26 +455,6 @@ export function Today({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
       </Card>
 
       <div className="col-span-3 flex flex-col gap-4">
-        <MiniStat
-          label="Day started"
-          value={
-            today?.first_activity ? (
-              <span className="font-mono-num">{fmtClock(today.first_activity)}</span>
-            ) : (
-              "—"
-            )
-          }
-          sub="first tracked activity"
-        />
-        <MiniStat
-          label="Active vs idle"
-          value={
-            <span className="font-mono-num">
-              <CountUp value={stats?.activePct ?? 0} render={(v) => `${Math.round(v)}%`} />
-            </span>
-          }
-          sub="of time since day start"
-        />
         <MiniStat
           label="Apps used"
           value={<CountUp value={today?.apps_used ?? 0} className="font-mono-num" />}

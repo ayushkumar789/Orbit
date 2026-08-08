@@ -107,7 +107,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
             commands::get_today,
+            commands::get_day,
             commands::get_days,
+            commands::get_timeline,
+            commands::get_insights,
             commands::list_apps,
             commands::set_app_category,
             commands::list_categories,

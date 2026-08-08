@@ -2,14 +2,15 @@ import { motion } from "framer-motion";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cardEnter } from "./Card";
 
-type Corner = "tl" | "bl";
+type Corner = "tl" | "tr" | "bl" | "br";
 
 /**
- * A card with a concave arc bitten out of its left corner so its edge hugs the
- * day ring's curvature. The arc is a true segment of the ring's circle:
+ * A card with a concave arc bitten out of one corner so its edge hugs the day
+ * ring's curvature. The arc is a true segment of the ring's circle:
  * `arcRadius` matches the ring, `cutX`/`cutY` are where that circle crosses the
  * tile's horizontal/vertical edges. The same path drives the clip and the
- * stroked outline.
+ * stroked outline. Cards left of the ring bite their right corners (tr/br),
+ * cards right of it bite their left corners (tl/bl).
  */
 export function BiteCard({
   corner,
@@ -97,13 +98,20 @@ function buildPath(
   corner: Corner,
 ): string {
   // Clockwise from top-left; the bitten corner swaps its rounded corner for a
-  // concave (sweep 0) arc between the edge-crossing points.
+  // concave (sweep 0) arc between the edge-crossing points. Every bite curves
+  // away from the card because its center is the ring's, always outside.
   const tl =
     corner === "tl"
       ? `M 0 ${cutY} A ${arcR} ${arcR} 0 0 0 ${cutX} 0`
       : `M 0 ${r} A ${r} ${r} 0 0 1 ${r} 0`;
-  const tr = `L ${w - r} 0 A ${r} ${r} 0 0 1 ${w} ${r}`;
-  const br = `L ${w} ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h}`;
+  const tr =
+    corner === "tr"
+      ? `L ${w - cutX} 0 A ${arcR} ${arcR} 0 0 0 ${w} ${cutY}`
+      : `L ${w - r} 0 A ${r} ${r} 0 0 1 ${w} ${r}`;
+  const br =
+    corner === "br"
+      ? `L ${w} ${h - cutY} A ${arcR} ${arcR} 0 0 0 ${w - cutX} ${h}`
+      : `L ${w} ${h - r} A ${r} ${r} 0 0 1 ${w - r} ${h}`;
   const bl =
     corner === "bl"
       ? `L ${cutX} ${h} A ${arcR} ${arcR} 0 0 0 0 ${h - cutY}`

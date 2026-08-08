@@ -47,6 +47,7 @@ export function DayRing({
   focusCatColor,
   theme,
   size = 380,
+  showNow = true,
   children,
 }: {
   sessions: SessionOut[];
@@ -55,6 +56,8 @@ export function DayRing({
   focusCatColor: string;
   theme: "dark" | "light";
   size?: number;
+  /** The live clock hand only means something on today's ring. */
+  showNow?: boolean;
   children?: ReactNode;
 }) {
   const c = size / 2;
@@ -184,17 +187,19 @@ export function DayRing({
         ))}
 
         {/* live "now" marker */}
-        <motion.circle
-          cx={nx}
-          cy={ny}
-          r={5}
-          fill="var(--text)"
-          stroke="var(--bg)"
-          strokeWidth="2.5"
-          animate={{ scale: [1, 1.35, 1], opacity: [1, 0.75, 1] }}
-          transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
-          style={{ transformOrigin: `${nx}px ${ny}px` }}
-        />
+        {showNow && (
+          <motion.circle
+            cx={nx}
+            cy={ny}
+            r={5}
+            fill="var(--text)"
+            stroke="var(--bg)"
+            strokeWidth="2.5"
+            animate={{ scale: [1, 1.35, 1], opacity: [1, 0.75, 1] }}
+            transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
+            style={{ transformOrigin: `${nx}px ${ny}px` }}
+          />
+        )}
       </svg>
 
       {/* center readout */}

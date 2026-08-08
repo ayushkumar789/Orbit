@@ -45,6 +45,37 @@ const NAV: {
     ),
   },
   {
+    id: "insights",
+    label: "Insights",
+    color: "#F9A8D4",
+    icon: (c) => (
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none">
+        <path
+          d="M9 2.2a6.8 6.8 0 0 0-3.4 12.7v1.1h6.8v-1.1A6.8 6.8 0 0 0 9 2.2Z"
+          stroke={c}
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+        />
+        <path d="M6.6 16h4.8" stroke={c} strokeWidth="1.5" strokeLinecap="round" opacity="0.5" />
+        <path d="M9 11.6V8.4" stroke={c} strokeWidth="1.5" strokeLinecap="round" />
+        <circle cx="9" cy="6.4" r="1.15" fill={c} />
+      </svg>
+    ),
+  },
+  {
+    id: "timeline",
+    label: "Timeline",
+    color: "#86EFAC",
+    icon: (c) => (
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none">
+        <path d="M4.4 2.6v12.8" stroke={c} strokeWidth="1.5" strokeLinecap="round" opacity="0.45" />
+        <circle cx="4.4" cy="5.4" r="1.7" stroke={c} strokeWidth="1.5" />
+        <circle cx="4.4" cy="12.4" r="1.7" stroke={c} strokeWidth="1.5" />
+        <path d="M8.2 5.4h6.4M8.2 12.4h4.2" stroke={c} strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    ),
+  },
+  {
     id: "settings",
     label: "Settings",
     color: "#7DD3FC",
@@ -129,7 +160,8 @@ export function Sidebar({
 
       <nav className="relative mt-2 flex flex-col gap-1">
         {NAV.map((item) => {
-          const active = view === item.id;
+          // The day drill-down has no nav entry of its own; it belongs to Today.
+          const active = item.id === (view === "day" ? "today" : view);
           return (
             <button
               key={item.id}

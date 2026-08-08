@@ -7,6 +7,20 @@ export function fmtDur(secs: number): string {
   return `${h}h ${m}m`;
 }
 
+/**
+ * Label for a duration setting stored in seconds, scaled to its magnitude:
+ * seconds below a minute, whole minutes below an hour, hours above that.
+ * Display only — the stored value stays in seconds.
+ */
+export function fmtSecondsSetting(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
 export function fmtDurParts(secs: number): { h: number; m: number } {
   const s = Math.max(0, Math.round(secs));
   return { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) };

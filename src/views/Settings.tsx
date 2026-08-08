@@ -1,11 +1,11 @@
 import { motion } from "framer-motion";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { save } from "@tauri-apps/plugin-dialog";
 import { AppIcon } from "../components/AppIcon";
 import { Card, CardLabel, gridStagger } from "../components/Card";
 import { api } from "../lib/api";
-import { fmtDur, themedColor } from "../lib/format";
+import { fmtDur, fmtSecondsSetting, themedColor } from "../lib/format";
 import { useOrbit } from "../lib/store";
 import type { ThemeSetting } from "../lib/types";
 
@@ -180,8 +180,29 @@ export function Settings() {
 
 /* ---------- pieces ---------- */
 
+/**
+ * Stops the slider lands on, in seconds. Every stop past a minute is a whole
+ * number of minutes so the scaled label never rounds away from the stored value.
+ */
+const IDLE_STOPS = [
+  15, 30, 45, 60, 120, 180, 240, 300, 420, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200,
+];
+
 function IdleThreshold({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  // The slider walks the stop list by index; `local` stays in seconds.
   const [local, setLocal] = useState(value);
+  // A threshold saved before these stops existed still deserves its own notch,
+  // so the thumb never sits somewhere the label disagrees with.
+  const [saved] = useState(value);
+  const stops = useMemo(() => {
+    const all = new Set(IDLE_STOPS);
+    if (saved >= IDLE_STOPS[0] && saved <= IDLE_STOPS[IDLE_STOPS.length - 1]) all.add(saved);
+    return [...all].sort((a, b) => a - b);
+  }, [saved]);
+  const index = stops.reduce(
+    (best, v, i) => (Math.abs(v - local) < Math.abs(stops[best] - local) ? i : best),
+    0,
+  );
   useEffect(() => setLocal(value), [value]);
   return (
     <div className="mt-3">
@@ -193,20 +214,25 @@ function IdleThreshold({ value, onChange }: { value: number; onChange: (v: numbe
           </div>
         </div>
         <span className="font-mono-num rounded-lg border border-[var(--line)] px-2.5 py-1 text-xs font-bold text-[var(--teal)]">
-          {local}s
+          {fmtSecondsSetting(local)}
         </span>
       </div>
       <input
         type="range"
-        min={15}
-        max={600}
-        step={15}
-        value={local}
-        onChange={(e) => setLocal(Number(e.target.value))}
+        min={0}
+        max={stops.length - 1}
+        step={1}
+        value={index}
+        onChange={(e) => setLocal(stops[Number(e.target.value)])}
         onMouseUp={() => onChange(local)}
         onTouchEnd={() => onChange(local)}
+        onKeyUp={() => onChange(local)}
         className="mt-2 w-full"
       />
+      <div className="mt-1 flex justify-between font-mono-num text-[10px] text-[var(--mist)]">
+        <span>{fmtSecondsSetting(stops[0])}</span>
+        <span>{fmtSecondsSetting(stops[stops.length - 1])}</span>
+      </div>
     </div>
   );
 }

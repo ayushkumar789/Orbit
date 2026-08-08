@@ -4,17 +4,32 @@ import type {
   AppOut,
   CategoryOut,
   DaySummary,
+  Insights,
   LimitOut,
   Snapshot,
   Streaks,
+  TimelineQuery,
+  TimelineSession,
   TodayData,
 } from "./types";
 
 export const api = {
   getSnapshot: () => invoke<Snapshot>("get_snapshot"),
   getToday: () => invoke<TodayData>("get_today"),
+  getDay: (date: string) => invoke<TodayData>("get_day", { date }),
   getDays: (startDate: string, numDays: number) =>
     invoke<DaySummary[]>("get_days", { startDate, numDays }),
+  getTimeline: (q: TimelineQuery) =>
+    invoke<TimelineSession[]>("get_timeline", {
+      day: q.day ?? null,
+      before: q.before ?? null,
+      limit: q.limit,
+      appId: q.appId ?? null,
+      categoryId: q.categoryId ?? null,
+      search: q.search ?? null,
+    }),
+  getInsights: (windowDays = 30) =>
+    invoke<Insights>("get_insights", { windowDays }),
   listApps: () => invoke<AppOut[]>("list_apps"),
   setAppCategory: (appId: number, categoryId: number) =>
     invoke<void>("set_app_category", { appId, categoryId }),

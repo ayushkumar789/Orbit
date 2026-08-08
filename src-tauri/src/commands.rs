@@ -1,9 +1,10 @@
 use crate::db;
 use crate::tracker::{Shared, Snapshot};
-use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
-use rusqlite::{params, Connection};
+use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate, Timelike};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{params, params_from_iter, Connection};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use tauri::State;
 
@@ -86,6 +87,44 @@ pub struct AppDetail {
     pub longest_today: i64,
     pub longest_ever: i64,
     pub titles: Vec<(String, i64)>, // (title, secs) last 7 days
+}
+
+/// A session as the raw log views show it — carries its window title and row id,
+/// unlike the lean `SessionOut` the ring renders every poll.
+#[derive(Serialize)]
+pub struct TimelineSession {
+    pub id: i64,
+    pub app_id: i64,
+    pub start: i64,
+    pub end: i64,
+    pub is_focus: bool,
+    pub title: String,
+    pub live: bool,
+}
+
+#[derive(Serialize)]
+pub struct Insights {
+    pub window_days: i64,
+    /// Totals over the rolling window and the equally long window before it.
+    pub window_secs: i64,
+    pub prev_window_secs: i64,
+    pub this_month: String,
+    pub this_month_secs: i64,
+    pub last_month: String,
+    pub last_month_secs: i64,
+    /// Last month clipped to the same elapsed time, so a partial month compares fairly.
+    pub last_month_to_date_secs: i64,
+    pub longest_focus_secs: i64,
+    pub longest_focus_date: Option<String>,
+    pub hour_secs: Vec<i64>,     // 24 buckets over the window
+    pub weekday_secs: Vec<i64>,  // 7 buckets, Mon-first, over the window
+    pub weekday_days: Vec<i64>,  // days observed per weekday, for averaging
+    pub late_night_secs: i64,    // 00:00-05:00 share of the window
+    pub top_apps: Vec<(i64, i64, i64)>, // (app_id, days_used, secs) over the window
+    pub busiest_day: Option<(String, i64)>,
+    pub first_day: Option<String>,
+    pub days_tracked: i64,
+    pub lifetime_secs: i64,
 }
 
 #[derive(Serialize)]
@@ -204,23 +243,33 @@ fn focus_category_id(conn: &Connection) -> i64 {
     .unwrap_or(0)
 }
 
-// ---------- commands ----------
-
-#[tauri::command]
-pub fn get_snapshot(state: State<Shared>) -> Snapshot {
-    state.snapshot.lock().unwrap().clone()
+/// Walk [start, end) in local-clock hour slices, yielding (local date, hour, secs).
+/// Chunking on the local hour keeps histograms honest across day and DST edges,
+/// and works for half-hour UTC offsets because the boundary is taken from the
+/// local minute/second rather than from the raw timestamp.
+fn split_local_hours<F: FnMut(NaiveDate, u32, i64)>(start: i64, end: i64, mut f: F) {
+    let mut t = start;
+    while t < end {
+        let Some(dt) = chrono::DateTime::from_timestamp(t, 0) else {
+            return;
+        };
+        let dt = dt.with_timezone(&Local);
+        let into_hour = dt.minute() as i64 * 60 + dt.second() as i64;
+        let next = (t + (3600 - into_hour)).min(end);
+        if next <= t {
+            return;
+        }
+        f(dt.date_naive(), dt.hour(), next - t);
+        t = next;
+    }
 }
 
-#[tauri::command]
-pub fn get_today(state: State<Shared>) -> Result<TodayData> {
-    let conn = state.db.lock().unwrap();
-    let snap = state.snapshot.lock().unwrap().clone();
-    let date = Local::now().date_naive();
+fn day_data(conn: &Connection, snap: &Snapshot, date: NaiveDate) -> TodayData {
     let (start, end) = day_bounds(date);
-    let sessions = sessions_in_range(&conn, &snap, start, end);
+    let sessions = sessions_in_range(conn, snap, start, end);
 
-    let cat_of = app_categories(&conn);
-    let focus_cat = focus_category_id(&conn);
+    let cat_of = app_categories(conn);
+    let focus_cat = focus_category_id(conn);
     let mut total = 0i64;
     let mut focus = 0i64;
     let mut apps: HashMap<i64, i64> = HashMap::new();
@@ -261,7 +310,7 @@ pub fn get_today(state: State<Shared>) -> Result<TodayData> {
     let mut cat_totals: Vec<(i64, i64)> = cats.into_iter().collect();
     cat_totals.sort_by(|a, b| b.1.cmp(&a.1));
 
-    Ok(TodayData {
+    TodayData {
         date: date.format("%Y-%m-%d").to_string(),
         total_secs: total,
         focus_secs: focus,
@@ -272,7 +321,30 @@ pub fn get_today(state: State<Shared>) -> Result<TodayData> {
         sessions,
         app_totals,
         cat_totals,
-    })
+    }
+}
+
+// ---------- commands ----------
+
+#[tauri::command]
+pub fn get_snapshot(state: State<Shared>) -> Snapshot {
+    state.snapshot.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn get_today(state: State<Shared>) -> Result<TodayData> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    Ok(day_data(&conn, &snap, Local::now().date_naive()))
+}
+
+/// Same shape as `get_today`, for any date on record — history is never pruned,
+/// so this reaches back to the first session ever tracked.
+#[tauri::command]
+pub fn get_day(state: State<Shared>, date: String) -> Result<TodayData> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    Ok(day_data(&conn, &snap, parse_date(&date)?))
 }
 
 #[tauri::command]
@@ -286,6 +358,300 @@ pub fn get_days(state: State<Shared>, start_date: String, num_days: i64) -> Resu
         out.push(summarize_day(&conn, &snap, date));
     }
     Ok(out)
+}
+
+/// Raw session log, newest first. `before` pages backwards by start timestamp;
+/// `day` narrows to a single date. Filters are applied in SQL so search reaches
+/// the whole history, not just the page already loaded.
+#[tauri::command]
+pub fn get_timeline(
+    state: State<Shared>,
+    day: Option<String>,
+    before: Option<i64>,
+    limit: i64,
+    app_id: Option<i64>,
+    category_id: Option<i64>,
+    search: Option<String>,
+) -> Result<Vec<TimelineSession>> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    let limit = limit.clamp(1, 1000);
+    let focus_cat = focus_category_id(&conn);
+
+    let day_range = match &day {
+        Some(d) => Some(day_bounds(parse_date(d)?)),
+        None => None,
+    };
+    let needle = search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+
+    let mut sql = String::from(
+        "SELECT s.id, s.app_id, s.start_ts, s.end_ts, s.is_focus, s.window_title
+         FROM sessions s JOIN apps a ON a.id = s.app_id WHERE 1 = 1",
+    );
+    let mut args: Vec<SqlValue> = Vec::new();
+    if let Some((d0, d1)) = day_range {
+        sql.push_str(" AND s.end_ts > ? AND s.start_ts < ?");
+        args.push(d0.into());
+        args.push(d1.into());
+    }
+    if let Some(b) = before {
+        sql.push_str(" AND s.start_ts < ?");
+        args.push(b.into());
+    }
+    if let Some(a) = app_id {
+        sql.push_str(" AND s.app_id = ?");
+        args.push(a.into());
+    }
+    if let Some(c) = category_id {
+        // Focus time belongs to the Focus category whatever app produced it.
+        if c == focus_cat {
+            sql.push_str(" AND s.is_focus = 1");
+        } else {
+            sql.push_str(" AND a.category_id = ? AND s.is_focus = 0");
+            args.push(c.into());
+        }
+    }
+    if let Some(q) = &needle {
+        sql.push_str(" AND (LOWER(a.display_name) LIKE ? OR LOWER(s.window_title) LIKE ?)");
+        let like = format!("%{}%", q);
+        args.push(like.clone().into());
+        args.push(like.into());
+    }
+    sql.push_str(" ORDER BY s.start_ts DESC LIMIT ?");
+    args.push(limit.into());
+
+    let mut stmt = conn.prepare(&sql).map_err(err)?;
+    let mut out: Vec<TimelineSession> = stmt
+        .query_map(params_from_iter(args), |r| {
+            Ok(TimelineSession {
+                id: r.get(0)?,
+                app_id: r.get(1)?,
+                start: r.get(2)?,
+                end: r.get(3)?,
+                is_focus: r.get::<_, i64>(4)? != 0,
+                title: r.get(5)?,
+                live: false,
+            })
+        })
+        .map_err(err)?
+        .flatten()
+        .collect();
+
+    // The in-progress session isn't in the table yet; splice it onto the newest
+    // page when it passes the same filters.
+    if before.is_none() && snap.state == "active" {
+        if let (Some(a_id), Some(s_start)) = (snap.app_id, snap.session_start) {
+            let now = Local::now().timestamp();
+            let (mut cs, mut ce) = (s_start, now);
+            if let Some((d0, d1)) = day_range {
+                cs = cs.max(d0);
+                ce = ce.min(d1);
+            }
+            let is_focus = snap.focus_started.is_some();
+            let title = snap.window_title.clone().unwrap_or_default();
+            let (name, cat): (String, i64) = conn
+                .query_row(
+                    "SELECT display_name, category_id FROM apps WHERE id = ?1",
+                    [a_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap_or_default();
+            let cat_ok = match category_id {
+                Some(c) if c == focus_cat => is_focus,
+                Some(c) => c == cat && !is_focus,
+                None => true,
+            };
+            let search_ok = needle.as_ref().is_none_or(|q| {
+                name.to_lowercase().contains(q) || title.to_lowercase().contains(q)
+            });
+            if ce > cs && cat_ok && search_ok && app_id.is_none_or(|a| a == a_id) {
+                out.insert(
+                    0,
+                    TimelineSession {
+                        id: -1,
+                        app_id: a_id,
+                        start: cs,
+                        end: ce,
+                        is_focus,
+                        title,
+                        live: true,
+                    },
+                );
+                out.truncate(limit as usize);
+            }
+        }
+    }
+
+    // Clamp stored rows that straddle the requested day.
+    if let Some((d0, d1)) = day_range {
+        for s in &mut out {
+            s.start = s.start.max(d0);
+            s.end = s.end.min(d1);
+        }
+    }
+    Ok(out)
+}
+
+/// Pattern-level stats: a rolling window for rhythm, calendar months for
+/// comparison, and all-time records. Scans the full table — cheap even after
+/// years, since sessions are tiny and never pruned.
+#[tauri::command]
+pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    let window_days = window_days.clamp(7, 365);
+    let now = Local::now();
+    let now_ts = now.timestamp();
+    let today = now.date_naive();
+
+    let win_start = day_bounds(today - ChronoDuration::days(window_days - 1)).0;
+    let prev_start = day_bounds(today - ChronoDuration::days(window_days * 2 - 1)).0;
+
+    // ── rolling window: hour-of-day and weekday rhythm, app consistency ──
+    let mut hour_secs = vec![0i64; 24];
+    let mut per_date: HashMap<NaiveDate, i64> = HashMap::new();
+    let mut app_days: HashMap<i64, HashSet<NaiveDate>> = HashMap::new();
+    let mut app_secs: HashMap<i64, i64> = HashMap::new();
+    let mut window_secs = 0i64;
+    for s in sessions_in_range(&conn, &snap, win_start, now_ts) {
+        window_secs += s.end - s.start;
+        *app_secs.entry(s.app_id).or_insert(0) += s.end - s.start;
+        split_local_hours(s.start, s.end, |date, hour, secs| {
+            hour_secs[hour as usize] += secs;
+            *per_date.entry(date).or_insert(0) += secs;
+            app_days.entry(s.app_id).or_default().insert(date);
+        });
+    }
+    let prev_window_secs: i64 = sessions_in_range(&conn, &snap, prev_start, win_start)
+        .iter()
+        .map(|s| s.end - s.start)
+        .sum();
+
+    let mut weekday_secs = vec![0i64; 7];
+    let mut weekday_days = vec![0i64; 7];
+    for (date, secs) in &per_date {
+        if *secs == 0 {
+            continue;
+        }
+        let w = date.weekday().num_days_from_monday() as usize;
+        weekday_secs[w] += secs;
+        weekday_days[w] += 1;
+    }
+    let late_night_secs: i64 = hour_secs[0..5].iter().sum();
+
+    let mut top_apps: Vec<(i64, i64, i64)> = app_secs
+        .iter()
+        .map(|(id, secs)| (*id, app_days.get(id).map_or(0, |d| d.len() as i64), *secs))
+        .collect();
+    top_apps.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+    top_apps.truncate(6);
+
+    // ── this month vs last, with an elapsed-matched comparison ──
+    let month_first = today.with_day(1).unwrap();
+    let month_start = day_bounds(month_first).0;
+    let last_first = (month_first - ChronoDuration::days(1)).with_day(1).unwrap();
+    let last_start = day_bounds(last_first).0;
+    let sum_range = |a: i64, b: i64| -> i64 {
+        sessions_in_range(&conn, &snap, a, b)
+            .iter()
+            .map(|s| s.end - s.start)
+            .sum()
+    };
+    let elapsed = now_ts - month_start;
+    let this_month_secs = sum_range(month_start, now_ts);
+    let last_month_secs = sum_range(last_start, month_start);
+    let last_month_to_date_secs = sum_range(last_start, (last_start + elapsed).min(month_start));
+
+    // ── all-time records ──
+    let mut stmt = conn
+        .prepare("SELECT start_ts, end_ts, is_focus FROM sessions ORDER BY start_ts")
+        .map_err(err)?;
+    let mut lifetime_secs = 0i64;
+    let mut all_dates: HashMap<NaiveDate, i64> = HashMap::new();
+    let mut longest_focus_secs = 0i64;
+    let mut longest_focus_date: Option<String> = None;
+    let mut first_day: Option<String> = None;
+    let mut focus_run: Option<(i64, i64)> = None;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)? != 0,
+            ))
+        })
+        .map_err(err)?;
+    for (start, end, is_focus) in rows.flatten() {
+        lifetime_secs += end - start;
+        if first_day.is_none() {
+            first_day = chrono::DateTime::from_timestamp(start, 0)
+                .map(|d| d.with_timezone(&Local).date_naive().to_string());
+        }
+        split_local_hours(start, end, |date, _, secs| {
+            *all_dates.entry(date).or_insert(0) += secs;
+        });
+        if is_focus {
+            // Same 90s merge rule the day view uses, so records agree with it.
+            focus_run = match focus_run {
+                Some((rs, re)) if start - re < 90 => Some((rs, end.max(re))),
+                _ => Some((start, end)),
+            };
+            if let Some((rs, re)) = focus_run {
+                if re - rs > longest_focus_secs {
+                    longest_focus_secs = re - rs;
+                    longest_focus_date = chrono::DateTime::from_timestamp(rs, 0)
+                        .map(|d| d.with_timezone(&Local).date_naive().to_string());
+                }
+            }
+        }
+    }
+    // Today's live/unwritten focus stretch can beat anything on record.
+    let today_data = day_data(&conn, &snap, today);
+    if today_data.longest_focus_stretch > longest_focus_secs {
+        longest_focus_secs = today_data.longest_focus_stretch;
+        longest_focus_date = Some(today.to_string());
+    }
+    // The in-progress session is never in the table; the window pass already
+    // counted it, so let those dates win.
+    for (date, secs) in &per_date {
+        let e = all_dates.entry(*date).or_insert(0);
+        *e = (*e).max(*secs);
+    }
+    if snap.state == "active" {
+        if let Some(s_start) = snap.session_start {
+            lifetime_secs += (now_ts - s_start).max(0);
+        }
+    }
+    let busiest_day = all_dates
+        .iter()
+        .max_by_key(|(_, secs)| **secs)
+        .map(|(d, secs)| (d.to_string(), *secs));
+
+    Ok(Insights {
+        window_days,
+        window_secs,
+        prev_window_secs,
+        this_month: month_first.format("%Y-%m").to_string(),
+        this_month_secs,
+        last_month: last_first.format("%Y-%m").to_string(),
+        last_month_secs,
+        last_month_to_date_secs,
+        longest_focus_secs,
+        longest_focus_date,
+        hour_secs,
+        weekday_secs,
+        weekday_days,
+        late_night_secs,
+        top_apps,
+        busiest_day,
+        first_day,
+        days_tracked: all_dates.values().filter(|s| **s > 0).count() as i64,
+        lifetime_secs,
+    })
 }
 
 #[tauri::command]
