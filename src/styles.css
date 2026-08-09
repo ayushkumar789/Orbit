@@ -354,6 +354,89 @@ body {
   }
 }
 
+/* ---------- Ring centerpiece: glowing orb ---------- */
+
+.orb-core {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 32% 28%,
+    #d8fff5 0%,
+    var(--teal) 16%,
+    #2a9d94 38%,
+    #17516b 66%,
+    #0d1830 92%
+  );
+  box-shadow:
+    inset -18px -14px 34px rgba(4, 10, 24, 0.72),
+    inset 6px 8px 22px rgba(255, 255, 255, 0.16);
+}
+
+.orb-sheen {
+  position: absolute;
+  left: 18%;
+  top: 12%;
+  width: 34%;
+  height: 26%;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.5), transparent 70%);
+  filter: blur(6px);
+  transform: rotate(-24deg);
+}
+
+.orb-halo {
+  position: absolute;
+  inset: -22%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--teal) 30%, transparent) 38%,
+    transparent 70%
+  );
+  animation: orb-breathe 7s ease-in-out infinite alternate;
+  will-change: opacity, transform;
+}
+
+@keyframes orb-breathe {
+  from {
+    opacity: 0.62;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+.orb.paused .orb-halo {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-halo {
+    animation: none !important;
+  }
+}
+
+/* ---------- Distant sun glint (static, zero runtime cost) ---------- */
+
+.sun-glint {
+  position: absolute;
+  right: -6%;
+  top: -10%;
+  width: 34vw;
+  height: 34vw;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 68% 30%,
+    color-mix(in oklab, var(--amber) 26%, transparent),
+    color-mix(in oklab, var(--amber) 7%, transparent) 42%,
+    transparent 68%
+  );
+  filter: blur(30px);
+}
+
 /* ---------- Misc ---------- */
 
 .hatch {

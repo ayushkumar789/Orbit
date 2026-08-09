@@ -71,6 +71,18 @@ export function Settings() {
         <div className="mt-2 text-[11px] text-[var(--mist)]">
           System follows your Windows setting live.
         </div>
+        <div className="mt-4 flex items-center justify-between text-[13px]">
+          <div>
+            <div className="font-semibold">3D centerpiece</div>
+            <div className="text-[11px] text-[var(--mist)]">
+              rotating Earth inside the day ring — off swaps in a lighter glowing orb
+            </div>
+          </div>
+          <Toggle
+            on={settings["centerpiece_3d"] !== "0"}
+            onChange={(v) => setSetting("centerpiece_3d", v ? "1" : "0")}
+          />
+        </div>
       </Card>
 
       {/* Categories */}

@@ -10,19 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Orbit",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 980,
-        "minHeight": 660,
-        "decorations": false,
-        "transparent": false,
-        "center": true,
-        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

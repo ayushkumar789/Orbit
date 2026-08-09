@@ -25,6 +25,11 @@ chrono = "0.4"
 png = "0.17"
 base64 = "0.22"
 
+# Matches the version Tauri 2.11 links, so PlatformWebview::controller() hands
+# back an ICoreWebView2Controller from the same bindings we call into.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.38"
+
 [dependencies.windows]
 version = "0.58"
 features = [

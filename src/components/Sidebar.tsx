@@ -107,10 +107,13 @@ export function Sidebar({
   view,
   onNavigate,
   animPaused,
+  hidden,
 }: {
   view: View;
   onNavigate: (v: View) => void;
   animPaused: boolean;
+  /** Closed to tray — drop the glitter layer rather than merely pausing it. */
+  hidden: boolean;
 }) {
   const dots = useMemo<Dot[]>(() => {
     const colors = ["var(--teal)", "var(--violet)", "var(--amber)", "#7DD3FC"];
@@ -134,7 +137,7 @@ export function Sidebar({
       <div
         className={`glitter pointer-events-none absolute inset-0 overflow-hidden ${animPaused ? "paused" : ""}`}
       >
-        {dots.map((d, i) => (
+        {(hidden ? [] : dots).map((d, i) => (
           <span
             key={i}
             className="glitter-dot"

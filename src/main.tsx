@@ -1,4 +1,3 @@
-import React from "react";
 import ReactDOM from "react-dom/client";
 import "@fontsource/manrope/400.css";
 import "@fontsource/manrope/500.css";
@@ -12,10 +11,12 @@ import "./styles.css";
 import App from "./App";
 import { OrbitProvider } from "./lib/store";
 
+// No StrictMode: its dev-only double-mount force-loses the day ring's WebGL
+// context and hands the remount a dead canvas (white square). Production
+// behavior is identical either way; the tradeoff is losing double-render
+// checks in dev.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    <OrbitProvider>
-      <App />
-    </OrbitProvider>
-  </React.StrictMode>,
+  <OrbitProvider>
+    <App />
+  </OrbitProvider>,
 );

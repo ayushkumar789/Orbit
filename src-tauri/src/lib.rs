@@ -11,11 +11,32 @@ use tauri::{Emitter, Listener, Manager, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tracker::Shared;
 
+/// Hiding the Win32 window does not stop WebView2 compositing: the controller
+/// keeps presenting its swap chain at vsync, which measured ~11% of this
+/// machine's GPU with the app sitting in the tray doing nothing (page idle,
+/// renderer CPU at ~0). Clearing `IsVisible` on the controller is what
+/// actually parks the compositor. Restoring sets it back before showing.
+#[cfg(windows)]
+fn set_webview_visible(win: &tauri::WebviewWindow, visible: bool) {
+    win.with_webview(move |wv| unsafe {
+        wv.controller().SetIsVisible(visible.into()).ok();
+    })
+    .ok();
+}
+
+#[cfg(not(windows))]
+fn set_webview_visible(_win: &tauri::WebviewWindow, _visible: bool) {}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
+        set_webview_visible(&win, true);
         win.show().ok();
         win.unminimize().ok();
         win.set_focus().ok();
+        // WebView2 fires no visibility events for programmatic hide/show, so
+        // the frontend is told explicitly — it pauses the 3D centerpiece and
+        // ambient animations while hidden (see the listener in App.tsx).
+        win.emit("orbit://hidden", false).ok();
     }
 }
 
@@ -30,6 +51,34 @@ pub fn run() {
             None::<Vec<&str>>,
         ))
         .setup(|app| {
+            // The main window is built here rather than in tauri.conf.json so
+            // the browser args can differ per profile. Dev keeps the page
+            // alive in the background (WebView2 otherwise suspends it, kills
+            // the Vite HMR socket, and full-reloads on refocus); release MUST
+            // NOT ship those flags — a hidden tray app has to throttle and
+            // suspend normally or the 3D centerpiece would render 24/7.
+            #[allow(unused_mut)]
+            let mut win = tauri::WebviewWindowBuilder::new(
+                app,
+                "main",
+                tauri::WebviewUrl::default(),
+            )
+            .title("Orbit")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(980.0, 660.0)
+            .decorations(false)
+            .center();
+            #[cfg(debug_assertions)]
+            {
+                win = win.additional_browser_args(
+                    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                     --disable-background-timer-throttling \
+                     --disable-backgrounding-occluded-windows \
+                     --disable-renderer-backgrounding",
+                );
+            }
+            win.build()?;
+
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
             let conn = db::open(&data_dir.join("orbit.db"));
@@ -98,10 +147,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window hides to tray; tracking keeps running.
+            // Closing the window hides to tray; tracking keeps running. The
+            // explicit hidden event is what stops the frontend's rendering —
+            // WebView2 reports neither blur nor visibilitychange for a hidden
+            // window, and an unthrottled rAF loop would burn CPU/GPU 24/7.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 window.hide().ok();
                 api.prevent_close();
+                window.emit("orbit://hidden", true).ok();
+                if let Some(win) = window.get_webview_window("main") {
+                    set_webview_visible(&win, false);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![

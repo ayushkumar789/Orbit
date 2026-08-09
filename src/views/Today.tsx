@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { BiteCard } from "../components/BiteCard";
 import { Card, CardLabel, cardEnter, gridStagger } from "../components/Card";
+import { Centerpiece } from "../components/Centerpiece";
 import { CountUp } from "../components/CountUp";
 import { DayRing } from "../components/DayRing";
 import { api } from "../lib/api";
@@ -38,11 +39,18 @@ const CUT_Y = 140;
 export function Today({
   onOpenApp,
   onOpenDay,
+  animPaused,
+  hidden,
 }: {
   onOpenApp: (appId: number) => void;
   onOpenDay: (date: string) => void;
+  /** True while the window is blurred — freezes the 3D centerpiece. */
+  animPaused: boolean;
+  /** True while closed to the tray — unmounts it entirely. */
+  hidden: boolean;
 }) {
-  const { snapshot, today, apps, catById, categories, streaks, theme, paused } = useOrbit();
+  const { snapshot, today, apps, catById, categories, streaks, theme, paused, settings } =
+    useOrbit();
   const [now, setNow] = useState(() => Date.now() / 1000);
 
   useEffect(() => {
@@ -115,12 +123,18 @@ export function Today({
         variants={cardEnter}
         className="col-span-12 flex items-end justify-between px-1"
       >
-        <div className="text-[13px] font-semibold text-[var(--mist)]">
+        {/* the center of the ring is now the Earth, so the readout lives here */}
+        <div className="flex items-baseline gap-2.5 text-[13px] font-semibold text-[var(--mist)]">
           {new Date().toLocaleDateString([], {
             weekday: "long",
             month: "long",
             day: "numeric",
           })}
+          <span className="text-[var(--line)]">·</span>
+          <span className="font-mono-num text-[15px] font-bold text-[var(--text)]">
+            <CountUp value={snapshot.today_total_secs} render={(v) => fmtDur(v)} />
+          </span>
+          <span className="text-[11px] font-medium">tracked today</span>
         </div>
         <div className="flex items-center gap-3.5">
           {(today?.cat_totals ?? []).slice(0, 5).map(([catId]) => {
@@ -241,15 +255,12 @@ export function Today({
             theme={theme}
             size={RING}
           >
-            <div className="font-mono-num text-[34px] font-bold leading-none tracking-tight">
-              <CountUp value={snapshot.today_total_secs} render={(v) => fmtDur(v)} />
-            </div>
-            <div className="mt-1.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-[var(--mist)]">
-              tracked today
-            </div>
-            <div className="mt-2 text-[11px] font-semibold text-[var(--teal)] opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-              open the full day →
-            </div>
+            <Centerpiece
+              mode={settings["centerpiece_3d"] === "0" ? "orb" : "earth"}
+              paused={animPaused}
+              hidden={hidden}
+              size={244}
+            />
           </DayRing>
         </motion.button>
 
@@ -258,7 +269,7 @@ export function Today({
           style={{ left: `calc(50% + ${GAP_X}px)` }}
         >
           <BiteCard corner="bl" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
-            <div className="flex h-full flex-col p-5 pl-10">
+            <div className="flex h-full flex-col p-5 pl-12">
               <div className="flex items-start justify-between">
                 <CardLabel>Focus</CardLabel>
                 <FocusButton />
@@ -289,7 +300,9 @@ export function Today({
           </BiteCard>
 
           <BiteCard corner="tl" arcRadius={ARC_R} cutX={CUT_X} cutY={CUT_Y} className="min-h-0 flex-1">
-            <div className="flex h-full flex-col justify-end p-5 pl-12">
+            {/* pl-16 clears the arc at any height (its deepest bite is ~64px),
+                so a narrow window wrapping the category name can't clip it */}
+            <div className="flex h-full flex-col justify-end p-5 pl-16">
               <CardLabel>Top category</CardLabel>
               {topCat?.cat ? (
                 <div className="mt-1.5">
