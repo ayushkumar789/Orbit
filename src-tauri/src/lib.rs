@@ -168,6 +168,8 @@ pub fn run() {
             commands::get_timeline,
             commands::get_insights,
             commands::list_apps,
+            commands::list_app_totals,
+            commands::set_app_merge,
             commands::set_app_category,
             commands::list_categories,
             commands::create_category,

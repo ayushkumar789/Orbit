@@ -31,6 +31,9 @@ export const api = {
   getInsights: (windowDays = 30) =>
     invoke<Insights>("get_insights", { windowDays }),
   listApps: () => invoke<AppOut[]>("list_apps"),
+  listAppTotals: () => invoke<[number, number][]>("list_app_totals"),
+  setAppMerge: (appId: number, parentId: number | null) =>
+    invoke<void>("set_app_merge", { appId, parentId }),
   setAppCategory: (appId: number, categoryId: number) =>
     invoke<void>("set_app_category", { appId, categoryId }),
   listCategories: () => invoke<CategoryOut[]>("list_categories"),

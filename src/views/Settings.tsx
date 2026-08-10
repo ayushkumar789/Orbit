@@ -15,18 +15,8 @@ const SWATCHES = [
 ];
 
 export function Settings() {
-  const {
-    settings,
-    setSetting,
-    themeSetting,
-    setThemeSetting,
-    categories,
-    catById,
-    apps,
-    streaks,
-    theme,
-    refreshMeta,
-  } = useOrbit();
+  const { settings, setSetting, themeSetting, setThemeSetting, streaks, refreshMeta } =
+    useOrbit();
 
   return (
     <motion.div
@@ -43,6 +33,19 @@ export function Settings() {
           onChange={(v) => setSetting("idle_threshold_secs", String(v))}
         />
         <AutostartRow />
+        <div className="mt-4 flex items-center justify-between text-[13px]">
+          <div className="pr-4">
+            <div className="font-semibold">Hide system &amp; background processes</div>
+            <div className="text-[11px] text-[var(--mist)]">
+              tidies the app lists only — totals, the day ring, Timeline and exports always
+              include everything
+            </div>
+          </div>
+          <Toggle
+            on={settings["hide_system_apps"] !== "0"}
+            onChange={(v) => setSetting("hide_system_apps", v ? "1" : "0")}
+          />
+        </div>
       </Card>
 
       {/* Appearance */}
@@ -134,43 +137,15 @@ export function Settings() {
         </Card>
       </div>
 
-      {/* App categorization */}
+      {/* App categorization + merging */}
       <Card className="col-span-12 p-5">
-        <CardLabel>Apps</CardLabel>
-        <div className="mt-3 grid max-h-[300px] grid-cols-2 gap-x-6 gap-y-1 overflow-y-auto pr-2">
-          {[...apps.values()].map((app) => {
-            const cat = catById.get(app.category_id);
-            return (
-              <div key={app.id} className="row-hover flex items-center gap-2.5 px-2 py-1.5">
-                <AppIcon icon={app.icon} name={app.name} size={22} />
-                <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</span>
-                <span
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ background: themedColor(cat?.color ?? "#94A3B8", theme) }}
-                />
-                <select
-                  value={app.category_id}
-                  onChange={async (e) => {
-                    await api.setAppCategory(app.id, Number(e.target.value));
-                    refreshMeta();
-                  }}
-                  className="cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-xs font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            );
-          })}
-          {apps.size === 0 && (
-            <div className="col-span-2 rounded-xl border border-dashed border-[var(--line)] px-4 py-5 text-center text-xs text-[var(--mist)]">
-              Apps appear here once Orbit has tracked them.
-            </div>
-          )}
+        <div className="flex items-center justify-between">
+          <CardLabel>Apps</CardLabel>
+          <span className="text-[11px] text-[var(--mist)]">
+            merge a helper process into the app it belongs to
+          </span>
         </div>
+        <AppManager />
       </Card>
 
       {/* Data */}
@@ -245,6 +220,146 @@ function IdleThreshold({ value, onChange }: { value: number; onChange: (v: numbe
         <span>{fmtSecondsSetting(stops[0])}</span>
         <span>{fmtSecondsSetting(stops[stops.length - 1])}</span>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Category assignment plus the general merge tool. Merged rows are shown
+ * indented under their parent so the relationship — and how to undo it — is
+ * visible rather than hidden in a dropdown.
+ */
+function AppManager() {
+  const { apps, catById, categories, theme, refreshMeta, hideSystemApps } = useOrbit();
+  const [showAll, setShowAll] = useState(false);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const all = [...apps.values()];
+  const roots = all.filter((a) => a.merged_into == null);
+  const hiding = hideSystemApps && !showAll;
+  const listed = hiding ? roots.filter((a) => !a.is_background) : roots;
+  const hiddenCount = roots.length - listed.length;
+
+  const childrenOf = (id: number) => all.filter((a) => a.merged_into === id);
+
+  const merge = async (appId: number, parentId: number | null) => {
+    setBusy(appId);
+    setError(null);
+    try {
+      await api.setAppMerge(appId, parentId);
+      await refreshMeta();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="mt-3">
+      {error && (
+        <div className="mb-2 rounded-lg border border-[color-mix(in_oklab,var(--danger)_45%,transparent)] px-3 py-2 text-[12px] text-[var(--danger)]">
+          {error}
+        </div>
+      )}
+      <div className="grid max-h-[340px] grid-cols-2 gap-x-6 gap-y-1 overflow-y-auto pr-2">
+        {listed
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((app) => {
+            const cat = catById.get(app.category_id);
+            const kids = childrenOf(app.id);
+            return (
+              <div key={app.id} className="flex flex-col">
+                <div className="row-hover flex items-center gap-2.5 px-2 py-1.5">
+                  <AppIcon icon={app.icon} name={app.name} size={22} />
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">
+                    {app.name}
+                    {app.is_background && (
+                      <span className="ml-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--mist)] opacity-70">
+                        background
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ background: themedColor(cat?.color ?? "#94A3B8", theme) }}
+                  />
+                  <select
+                    value={app.category_id}
+                    onChange={async (e) => {
+                      await api.setAppCategory(app.id, Number(e.target.value));
+                      refreshMeta();
+                    }}
+                    className="cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-xs font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
+                  >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value=""
+                    disabled={busy === app.id}
+                    onChange={(e) => e.target.value && merge(app.id, Number(e.target.value))}
+                    title="Merge this app into another"
+                    className="w-[86px] cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-xs font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
+                  >
+                    <option value="">Merge…</option>
+                    {roots
+                      .filter((p) => p.id !== app.id)
+                      .sort((a, b) => a.name.localeCompare(b.name))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          into {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                {kids.map((kid) => (
+                  <div
+                    key={kid.id}
+                    className="row-hover ml-6 flex items-center gap-2 border-l border-[var(--line)] px-2 py-1 pl-3"
+                  >
+                    <AppIcon icon={kid.icon} name={kid.name} size={16} />
+                    <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--mist)]">
+                      {kid.name}
+                    </span>
+                    <button
+                      onClick={() => merge(kid.id, null)}
+                      disabled={busy === kid.id}
+                      className="btn rounded-full border border-[var(--line)] px-2 py-0.5 text-[10px] font-bold text-[var(--mist)] hover:text-[var(--text)] disabled:opacity-40"
+                    >
+                      Unmerge
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        {listed.length === 0 && (
+          <div className="col-span-2 rounded-xl border border-dashed border-[var(--line)] px-4 py-5 text-center text-xs text-[var(--mist)]">
+            Apps appear here once Orbit has tracked them.
+          </div>
+        )}
+      </div>
+      {hiddenCount > 0 && (
+        <button
+          onClick={() => setShowAll(true)}
+          className="btn mt-2 text-[11px] font-semibold text-[var(--mist)] hover:text-[var(--text)]"
+        >
+          Show {hiddenCount} background process{hiddenCount === 1 ? "" : "es"}
+        </button>
+      )}
+      {showAll && (
+        <button
+          onClick={() => setShowAll(false)}
+          className="btn mt-2 text-[11px] font-semibold text-[var(--mist)] hover:text-[var(--text)]"
+        >
+          Hide background processes
+        </button>
+      )}
     </div>
   );
 }

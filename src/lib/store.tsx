@@ -31,6 +31,12 @@ interface OrbitStore {
   theme: "dark" | "light";
   themeSetting: ThemeSetting;
   paused: boolean;
+  /**
+   * Whether app *listings* should omit Windows shell/host processes. Never
+   * affects totals, the day ring, Timeline or exports — those always show
+   * everything that was tracked.
+   */
+  hideSystemApps: boolean;
   setThemeSetting: (t: ThemeSetting) => void;
   setPaused: (p: boolean) => void;
   refreshAll: () => Promise<void>;
@@ -155,6 +161,9 @@ export function OrbitProvider({ children }: { children: React.ReactNode }) {
     [categories],
   );
 
+  // Default on: a fresh install shouldn't lead with RuntimeBroker.
+  const hideSystemApps = settings["hide_system_apps"] !== "0";
+
   const value: OrbitStore = {
     snapshot,
     today,
@@ -167,6 +176,7 @@ export function OrbitProvider({ children }: { children: React.ReactNode }) {
     theme,
     themeSetting,
     paused,
+    hideSystemApps,
     setThemeSetting,
     setPaused,
     refreshAll,

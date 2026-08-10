@@ -10,7 +10,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
-use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+use windows::Win32::UI::Shell::{
+    SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
+};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 pub struct AppInfo {
@@ -19,13 +22,310 @@ pub struct AppInfo {
 }
 
 pub fn resolve(exe_path: &str, process_name: &str) -> AppInfo {
-    let display_name = file_description(exe_path)
+    // Packaged (MSIX/Store) apps carry no version info and their exe usually
+    // has no icon resource, so the shell hands back the generic one. Their
+    // AppxManifest has both, and it sits next to the exe.
+    let packaged = packaged_app_info(exe_path);
+
+    let display_name = packaged
+        .as_ref()
+        .and_then(|p| p.display_name.clone())
+        .or_else(|| file_description(exe_path))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| clean_process_name(process_name));
-    AppInfo {
+
+    let icon = packaged
+        .and_then(|p| p.icon_png)
+        .or_else(|| extract_icon_png(exe_path))
+        // A generic shell icon is worse than none: the UI's own monogram
+        // fallback at least says which app it is.
+        .filter(|png| !is_generic_shell_icon(png))
+        .map(|png| base64::engine::general_purpose::STANDARD.encode(png));
+
+    AppInfo { display_name, icon }
+}
+
+/// The icon the shell returns for an executable it can't read anything from.
+/// Resolved once, then compared against so those blanks become `None`.
+fn generic_exe_icon() -> &'static Option<Vec<u8>> {
+    static GENERIC: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    GENERIC.get_or_init(|| {
+        // USEFILEATTRIBUTES means the path never has to exist — this asks the
+        // shell purely "what does an .exe look like".
+        unsafe {
+            let path = wide(r"C:\__orbit_generic_probe__.exe");
+            let mut shfi = SHFILEINFOW::default();
+            SHGetFileInfoW(
+                PCWSTR(path.as_ptr()),
+                FILE_ATTRIBUTE_NORMAL,
+                Some(&mut shfi),
+                std::mem::size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+            );
+            if shfi.hIcon.is_invalid() {
+                return None;
+            }
+            let png = icon_to_png(shfi.hIcon);
+            DestroyIcon(shfi.hIcon).ok();
+            png
+        }
+    })
+}
+
+fn is_generic_shell_icon(png: &[u8]) -> bool {
+    generic_exe_icon().as_deref().is_some_and(|g| g == png)
+}
+
+/// The generic icon as stored in the database, so existing rows that captured
+/// it before this fallback existed can be recognised and cleared.
+pub fn generic_icon_base64() -> Option<String> {
+    generic_exe_icon()
+        .as_deref()
+        .map(|png| base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+struct PackagedInfo {
+    display_name: Option<String>,
+    icon_png: Option<Vec<u8>>,
+}
+
+/// Reads AppxManifest.xml beside a packaged app's exe for its real name and
+/// logo. Deliberately a hand-rolled tag scan rather than a full XML parser:
+/// we need two well-known elements from a file we control the shape of, and
+/// this keeps a dependency out of the tracker's first-sight path.
+fn packaged_app_info(exe_path: &str) -> Option<PackagedInfo> {
+    let root = package_root(exe_path)?;
+    let manifest = std::fs::read_to_string(root.join("AppxManifest.xml")).ok()?;
+
+    // A package can declare many apps — the Windows shell package ships 39 —
+    // so find the <Application> whose Executable is actually ours rather than
+    // taking the first one.
+    let exe_file = std::path::Path::new(exe_path)
+        .file_name()?
+        .to_string_lossy()
+        .to_lowercase();
+    let blocks = application_blocks(&manifest);
+    let matched = blocks.iter().find(|b| {
+        tag_attr(b, "Application", "Executable").is_some_and(|e| {
+            e.to_lowercase()
+                .rsplit(['\\', '/'])
+                .next()
+                .is_some_and(|f| f == exe_file)
+        })
+    });
+    // Package-level fields describe the package as a whole, so they're only
+    // trustworthy when the package *is* one app.
+    let single_app = blocks.len() <= 1;
+    let source = matched.or_else(|| if single_app { blocks.first() } else { None });
+
+    let literal = |s: String| {
+        let s = s.trim().to_string();
+        // ms-resource: values need the package's resource index to resolve;
+        // the process-name fallback reads better than a raw resource URI.
+        (!s.is_empty() && !s.starts_with("ms-resource:")).then_some(s)
+    };
+
+    let display_name = source
+        .and_then(|b| {
+            tag_attr(b, "uap:VisualElements", "DisplayName")
+                .or_else(|| tag_attr(b, "VisualElements", "DisplayName"))
+        })
+        .and_then(literal)
+        .or_else(|| {
+            if single_app {
+                tag_text(&manifest, "DisplayName").and_then(literal)
+            } else {
+                None
+            }
+        });
+
+    // The logo is worth taking even when the name isn't resolvable — a real
+    // icon beats the generic one regardless of what the app ends up called.
+    let logo = source
+        .and_then(|b| {
+            tag_attr(b, "uap:VisualElements", "Square44x44Logo")
+                .or_else(|| tag_attr(b, "VisualElements", "Square44x44Logo"))
+                .or_else(|| tag_attr(b, "uap:VisualElements", "Square150x150Logo"))
+                .or_else(|| tag_attr(b, "VisualElements", "Square150x150Logo"))
+        })
+        .or_else(|| if single_app { tag_text(&manifest, "Logo") } else { None });
+
+    Some(PackagedInfo {
         display_name,
-        icon: extract_icon_png(exe_path)
-            .map(|png| base64::engine::general_purpose::STANDARD.encode(png)),
+        icon_png: logo.and_then(|l| best_logo_asset(&root, &l)),
+    })
+}
+
+/// The package directory for an exe under WindowsApps / SystemApps, i.e. the
+/// first ancestor that actually holds an AppxManifest.xml.
+fn package_root(exe_path: &str) -> Option<std::path::PathBuf> {
+    let lower = exe_path.to_lowercase();
+    if !lower.contains(r"\windowsapps\") && !lower.contains(r"\systemapps\") {
+        return None;
+    }
+    let mut dir = std::path::Path::new(exe_path).parent()?;
+    for _ in 0..4 {
+        if dir.join("AppxManifest.xml").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+    None
+}
+
+/// Picks the best PNG for a manifest logo reference. Assets ship as scale- and
+/// targetsize- variants (`AppList.png` -> `AppList.targetsize-256.png`), so
+/// take the largest non-light-theme variant — white-on-transparent "unplated
+/// light" art would vanish against a dark UI.
+fn best_logo_asset(root: &std::path::Path, logo: &str) -> Option<Vec<u8>> {
+    let rel = logo.replace('/', "\\");
+    let full = root.join(&rel);
+    let dir = full.parent()?;
+    let stem = full.file_stem()?.to_string_lossy().to_lowercase();
+
+    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("png")) {
+            continue;
+        }
+        let name = path.file_stem()?.to_string_lossy().to_lowercase();
+        if name != stem && !name.starts_with(&format!("{stem}.")) {
+            continue;
+        }
+        if name.contains("lightunplated") || name.contains("theme-light") {
+            continue;
+        }
+        let size = entry.metadata().ok()?.len();
+        // Anything past a few hundred KB is a tile, not an app icon.
+        if size == 0 || size > 400_000 {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(b, _)| size > *b) {
+            best = Some((size, path));
+        }
+    }
+    let path = best.map(|(_, p)| p).or(Some(full)).filter(|p| p.is_file())?;
+    std::fs::read(path).ok()
+}
+
+/// Each `<Application …>…</Application>` element in a manifest, as raw slices.
+fn application_blocks(xml: &str) -> Vec<&str> {
+    const OPEN: &str = "<Application";
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while let Some(rel) = xml[at..].find(OPEN) {
+        let start = at + rel;
+        let after = start + OPEN.len();
+        at = after;
+        // Skip the <Applications> container that wraps them.
+        if !xml[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+        {
+            continue;
+        }
+        let Some(tag_end_rel) = xml[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end_rel;
+        let end = if xml[start..tag_end].ends_with('/') {
+            tag_end + 1
+        } else {
+            match xml[tag_end..].find("</Application>") {
+                Some(close) => tag_end + close + "</Application>".len(),
+                None => tag_end + 1,
+            }
+        };
+        out.push(&xml[start..end]);
+        at = end;
+    }
+    out
+}
+
+/// Value of `attr` on the first `<tag ...>` found.
+fn tag_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}"))?;
+    let rest = &xml[start..];
+    let end = rest.find('>')?;
+    let open = &rest[..end];
+    let key = format!("{attr}=\"");
+    let at = open.find(&key)? + key.len();
+    let val = &open[at..];
+    Some(val[..val.find('"')?].to_string())
+}
+
+/// Text content of the first `<tag>…</tag>`.
+fn tag_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let end = rest.find(&format!("</{tag}>"))?;
+    Some(rest[..end].trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MULTI: &str = r#"<Package>
+      <Properties><DisplayName>ms-resource:ProductPkgDisplayName</DisplayName></Properties>
+      <Applications>
+        <Application Id="PackageMetadata">
+          <uap:VisualElements DisplayName="DesktopPackageMetadata" Square44x44Logo="Assets\meta.png" />
+        </Application>
+        <Application Id="CortanaUI" Executable="SearchHost.exe">
+          <uap:VisualElements DisplayName="ms-resource:Cortana.UI/Resources/TileDisplayName"
+                              Square44x44Logo="Assets\search.png" />
+        </Application>
+      </Applications>
+    </Package>"#;
+
+    const SINGLE: &str = r#"<Package>
+      <Properties><DisplayName>WhatsApp</DisplayName><Logo>Assets\StoreLogo.png</Logo></Properties>
+      <Applications>
+        <Application Id="App" Executable="WhatsApp.Root.exe">
+          <uap:VisualElements DisplayName="WhatsApp" Square44x44Logo="Assets\AppList.png" />
+        </Application>
+      </Applications>
+    </Package>"#;
+
+    #[test]
+    fn finds_every_application_element_but_not_the_container() {
+        assert_eq!(application_blocks(MULTI).len(), 2);
+        assert_eq!(application_blocks(SINGLE).len(), 1);
+    }
+
+    #[test]
+    fn matches_the_application_owning_our_executable() {
+        let blocks = application_blocks(MULTI);
+        let ours = blocks
+            .iter()
+            .find(|b| tag_attr(b, "Application", "Executable").as_deref() == Some("SearchHost.exe"))
+            .expect("SearchHost application");
+        // Not the first block's logo — the one that belongs to our exe.
+        assert_eq!(
+            tag_attr(ours, "uap:VisualElements", "Square44x44Logo").as_deref(),
+            Some(r"Assets\search.png")
+        );
+    }
+
+    #[test]
+    fn unresolvable_resource_names_are_rejected() {
+        let blocks = application_blocks(MULTI);
+        let ours = blocks
+            .iter()
+            .find(|b| tag_attr(b, "Application", "Executable").as_deref() == Some("SearchHost.exe"))
+            .unwrap();
+        let name = tag_attr(ours, "uap:VisualElements", "DisplayName").unwrap();
+        assert!(name.starts_with("ms-resource:"), "kept raw for the caller to drop");
+    }
+
+    #[test]
+    fn single_app_package_exposes_its_package_level_name() {
+        assert_eq!(tag_text(SINGLE, "DisplayName").as_deref(), Some("WhatsApp"));
+        assert_eq!(application_blocks(SINGLE).len(), 1);
     }
 }
 

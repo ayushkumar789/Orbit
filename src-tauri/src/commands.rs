@@ -46,6 +46,11 @@ pub struct AppOut {
     pub icon: Option<String>,
     pub category_id: i64,
     pub process_name: String,
+    /// Set when this row is presented as part of another app (a second install
+    /// of the same program, or a helper merged into its parent).
+    pub merged_into: Option<i64>,
+    /// A Windows shell/host process rather than something deliberately used.
+    pub is_background: bool,
 }
 
 #[derive(Serialize)]
@@ -144,12 +149,53 @@ pub struct Streaks {
 
 // ---------- helpers ----------
 
-/// Sessions overlapping [start, end), clamped, plus the live in-progress session.
+/// Maps every app id to the id it is presented as: duplicate installs and
+/// merged helpers resolve to their parent, roots map to themselves. Built once
+/// per command and threaded through, since the apps table is tiny but the
+/// day-summary path would otherwise re-query it up to 62 times.
+fn app_roots(conn: &Connection) -> HashMap<i64, i64> {
+    let mut parent: HashMap<i64, i64> = HashMap::new();
+    let mut ids: Vec<i64> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id, merged_into FROM apps") {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+        }) {
+            for (id, into) in rows.flatten() {
+                ids.push(id);
+                if let Some(p) = into {
+                    parent.insert(id, p);
+                }
+            }
+        }
+    }
+    let mut roots = HashMap::with_capacity(ids.len());
+    for id in ids {
+        let mut cur = id;
+        // Depth cap so a cycle can never hang a query, however it got there.
+        for _ in 0..16 {
+            match parent.get(&cur) {
+                Some(&p) if p != cur => cur = p,
+                _ => break,
+            }
+        }
+        roots.insert(id, cur);
+    }
+    roots
+}
+
+fn root_of(roots: &HashMap<i64, i64>, id: i64) -> i64 {
+    *roots.get(&id).unwrap_or(&id)
+}
+
+/// Sessions overlapping [start, end), clamped, plus the live in-progress
+/// session. App ids come back already resolved to their presented identity, so
+/// every downstream view (ring, totals, drill-downs) agrees automatically.
 fn sessions_in_range(
     conn: &Connection,
     snap: &Snapshot,
     start: i64,
     end: i64,
+    roots: &HashMap<i64, i64>,
 ) -> Vec<SessionOut> {
     let mut out: Vec<SessionOut> = Vec::new();
     let mut stmt = conn
@@ -171,6 +217,7 @@ fn sessions_in_range(
         .unwrap();
     for s in rows.flatten() {
         out.push(SessionOut {
+            app_id: root_of(roots, s.app_id),
             start: s.start.max(start),
             end: s.end.min(end),
             ..s
@@ -183,7 +230,7 @@ fn sessions_in_range(
             let (cs, ce) = (s_start.max(start), now.min(end));
             if ce > cs {
                 out.push(SessionOut {
-                    app_id,
+                    app_id: root_of(roots, app_id),
                     start: cs,
                     end: ce,
                     is_focus: snap.focus_started.is_some(),
@@ -195,9 +242,14 @@ fn sessions_in_range(
     out
 }
 
-fn summarize_day(conn: &Connection, snap: &Snapshot, date: NaiveDate) -> DaySummary {
+fn summarize_day(
+    conn: &Connection,
+    snap: &Snapshot,
+    date: NaiveDate,
+    roots: &HashMap<i64, i64>,
+) -> DaySummary {
     let (start, end) = day_bounds(date);
-    let sessions = sessions_in_range(conn, snap, start, end);
+    let sessions = sessions_in_range(conn, snap, start, end, roots);
     let cat_of: HashMap<i64, i64> = app_categories(conn);
     let mut total = 0i64;
     let mut focus = 0i64;
@@ -234,6 +286,24 @@ fn app_categories(conn: &Connection) -> HashMap<i64, i64> {
         .collect()
 }
 
+/// Every app id presented as `root` — the root itself plus anything merged into
+/// it. Used to widen per-app queries so a merged helper's history counts.
+fn app_family(roots: &HashMap<i64, i64>, root: i64) -> Vec<i64> {
+    let mut family: Vec<i64> = roots
+        .iter()
+        .filter(|(_, r)| **r == root)
+        .map(|(id, _)| *id)
+        .collect();
+    if family.is_empty() {
+        family.push(root);
+    }
+    family
+}
+
+fn placeholders(n: usize) -> String {
+    std::iter::repeat("?").take(n).collect::<Vec<_>>().join(",")
+}
+
 fn focus_category_id(conn: &Connection) -> i64 {
     conn.query_row(
         "SELECT id FROM categories WHERE name = ?1",
@@ -264,9 +334,14 @@ fn split_local_hours<F: FnMut(NaiveDate, u32, i64)>(start: i64, end: i64, mut f:
     }
 }
 
-fn day_data(conn: &Connection, snap: &Snapshot, date: NaiveDate) -> TodayData {
+fn day_data(
+    conn: &Connection,
+    snap: &Snapshot,
+    date: NaiveDate,
+    roots: &HashMap<i64, i64>,
+) -> TodayData {
     let (start, end) = day_bounds(date);
-    let sessions = sessions_in_range(conn, snap, start, end);
+    let sessions = sessions_in_range(conn, snap, start, end, roots);
 
     let cat_of = app_categories(conn);
     let focus_cat = focus_category_id(conn);
@@ -335,7 +410,8 @@ pub fn get_snapshot(state: State<Shared>) -> Snapshot {
 pub fn get_today(state: State<Shared>) -> Result<TodayData> {
     let conn = state.db.lock().unwrap();
     let snap = state.snapshot.lock().unwrap().clone();
-    Ok(day_data(&conn, &snap, Local::now().date_naive()))
+    let roots = app_roots(&conn);
+    Ok(day_data(&conn, &snap, Local::now().date_naive(), &roots))
 }
 
 /// Same shape as `get_today`, for any date on record — history is never pruned,
@@ -344,7 +420,8 @@ pub fn get_today(state: State<Shared>) -> Result<TodayData> {
 pub fn get_day(state: State<Shared>, date: String) -> Result<TodayData> {
     let conn = state.db.lock().unwrap();
     let snap = state.snapshot.lock().unwrap().clone();
-    Ok(day_data(&conn, &snap, parse_date(&date)?))
+    let roots = app_roots(&conn);
+    Ok(day_data(&conn, &snap, parse_date(&date)?, &roots))
 }
 
 #[tauri::command]
@@ -352,10 +429,11 @@ pub fn get_days(state: State<Shared>, start_date: String, num_days: i64) -> Resu
     let conn = state.db.lock().unwrap();
     let snap = state.snapshot.lock().unwrap().clone();
     let start = parse_date(&start_date)?;
+    let roots = app_roots(&conn);
     let mut out = Vec::new();
     for i in 0..num_days.clamp(1, 62) {
         let date = start + ChronoDuration::days(i);
-        out.push(summarize_day(&conn, &snap, date));
+        out.push(summarize_day(&conn, &snap, date, &roots));
     }
     Ok(out)
 }
@@ -377,6 +455,31 @@ pub fn get_timeline(
     let snap = state.snapshot.lock().unwrap().clone();
     let limit = limit.clamp(1, 1000);
     let focus_cat = focus_category_id(&conn);
+    let roots = app_roots(&conn);
+
+    // App and category filters are expressed against the *presented* identity,
+    // so expand them into the raw rows that roll up into it before hitting SQL.
+    let mut id_filter: Option<Vec<i64>> = None;
+    if let Some(a) = app_id {
+        id_filter = Some(app_family(&roots, a));
+    }
+    if let Some(c) = category_id {
+        if c != focus_cat {
+            let cat_of = app_categories(&conn);
+            let matching: Vec<i64> = roots
+                .iter()
+                .filter(|(_, root)| cat_of.get(root).is_some_and(|rc| *rc == c))
+                .map(|(id, _)| *id)
+                .collect();
+            id_filter = Some(match id_filter {
+                Some(prev) => prev.into_iter().filter(|i| matching.contains(i)).collect(),
+                None => matching,
+            });
+        }
+    }
+    if id_filter.as_ref().is_some_and(|v| v.is_empty()) {
+        return Ok(Vec::new());
+    }
 
     let day_range = match &day {
         Some(d) => Some(day_bounds(parse_date(d)?)),
@@ -388,9 +491,14 @@ pub fn get_timeline(
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase);
 
+    // p is the app this row is presented as, so a search for "Steam" finds
+    // sessions recorded against its merged helper too.
     let mut sql = String::from(
         "SELECT s.id, s.app_id, s.start_ts, s.end_ts, s.is_focus, s.window_title
-         FROM sessions s JOIN apps a ON a.id = s.app_id WHERE 1 = 1",
+         FROM sessions s
+         JOIN apps a ON a.id = s.app_id
+         LEFT JOIN apps p ON p.id = a.merged_into
+         WHERE 1 = 1",
     );
     let mut args: Vec<SqlValue> = Vec::new();
     if let Some((d0, d1)) = day_range {
@@ -402,22 +510,26 @@ pub fn get_timeline(
         sql.push_str(" AND s.start_ts < ?");
         args.push(b.into());
     }
-    if let Some(a) = app_id {
-        sql.push_str(" AND s.app_id = ?");
-        args.push(a.into());
+    if let Some(ids) = &id_filter {
+        sql.push_str(&format!(" AND s.app_id IN ({})", placeholders(ids.len())));
+        args.extend(ids.iter().map(|i| SqlValue::from(*i)));
     }
+    // Focus time belongs to the Focus category whatever app produced it.
     if let Some(c) = category_id {
-        // Focus time belongs to the Focus category whatever app produced it.
         if c == focus_cat {
             sql.push_str(" AND s.is_focus = 1");
         } else {
-            sql.push_str(" AND a.category_id = ? AND s.is_focus = 0");
-            args.push(c.into());
+            sql.push_str(" AND s.is_focus = 0");
         }
     }
     if let Some(q) = &needle {
-        sql.push_str(" AND (LOWER(a.display_name) LIKE ? OR LOWER(s.window_title) LIKE ?)");
+        sql.push_str(
+            " AND (LOWER(a.display_name) LIKE ?
+                   OR LOWER(COALESCE(p.display_name, '')) LIKE ?
+                   OR LOWER(s.window_title) LIKE ?)",
+        );
         let like = format!("%{}%", q);
+        args.push(like.clone().into());
         args.push(like.clone().into());
         args.push(like.into());
     }
@@ -429,7 +541,7 @@ pub fn get_timeline(
         .query_map(params_from_iter(args), |r| {
             Ok(TimelineSession {
                 id: r.get(0)?,
-                app_id: r.get(1)?,
+                app_id: root_of(&roots, r.get(1)?),
                 start: r.get(2)?,
                 end: r.get(3)?,
                 is_focus: r.get::<_, i64>(4)? != 0,
@@ -453,12 +565,20 @@ pub fn get_timeline(
             }
             let is_focus = snap.focus_started.is_some();
             let title = snap.window_title.clone().unwrap_or_default();
+            // Judge the live row by the identity it is presented as, exactly
+            // like the stored rows above.
+            let presented = root_of(&roots, a_id);
             let (name, cat): (String, i64) = conn
                 .query_row(
                     "SELECT display_name, category_id FROM apps WHERE id = ?1",
-                    [a_id],
+                    [presented],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
+                .unwrap_or_default();
+            let raw_name: String = conn
+                .query_row("SELECT display_name FROM apps WHERE id = ?1", [a_id], |r| {
+                    r.get(0)
+                })
                 .unwrap_or_default();
             let cat_ok = match category_id {
                 Some(c) if c == focus_cat => is_focus,
@@ -466,14 +586,17 @@ pub fn get_timeline(
                 None => true,
             };
             let search_ok = needle.as_ref().is_none_or(|q| {
-                name.to_lowercase().contains(q) || title.to_lowercase().contains(q)
+                name.to_lowercase().contains(q)
+                    || raw_name.to_lowercase().contains(q)
+                    || title.to_lowercase().contains(q)
             });
-            if ce > cs && cat_ok && search_ok && app_id.is_none_or(|a| a == a_id) {
+            let app_ok = id_filter.as_ref().is_none_or(|ids| ids.contains(&a_id));
+            if ce > cs && cat_ok && search_ok && app_ok {
                 out.insert(
                     0,
                     TimelineSession {
                         id: -1,
-                        app_id: a_id,
+                        app_id: presented,
                         start: cs,
                         end: ce,
                         is_focus,
@@ -504,6 +627,7 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
     let conn = state.db.lock().unwrap();
     let snap = state.snapshot.lock().unwrap().clone();
     let window_days = window_days.clamp(7, 365);
+    let roots = app_roots(&conn);
     let now = Local::now();
     let now_ts = now.timestamp();
     let today = now.date_naive();
@@ -517,7 +641,7 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
     let mut app_days: HashMap<i64, HashSet<NaiveDate>> = HashMap::new();
     let mut app_secs: HashMap<i64, i64> = HashMap::new();
     let mut window_secs = 0i64;
-    for s in sessions_in_range(&conn, &snap, win_start, now_ts) {
+    for s in sessions_in_range(&conn, &snap, win_start, now_ts, &roots) {
         window_secs += s.end - s.start;
         *app_secs.entry(s.app_id).or_insert(0) += s.end - s.start;
         split_local_hours(s.start, s.end, |date, hour, secs| {
@@ -526,7 +650,7 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
             app_days.entry(s.app_id).or_default().insert(date);
         });
     }
-    let prev_window_secs: i64 = sessions_in_range(&conn, &snap, prev_start, win_start)
+    let prev_window_secs: i64 = sessions_in_range(&conn, &snap, prev_start, win_start, &roots)
         .iter()
         .map(|s| s.end - s.start)
         .sum();
@@ -556,7 +680,7 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
     let last_first = (month_first - ChronoDuration::days(1)).with_day(1).unwrap();
     let last_start = day_bounds(last_first).0;
     let sum_range = |a: i64, b: i64| -> i64 {
-        sessions_in_range(&conn, &snap, a, b)
+        sessions_in_range(&conn, &snap, a, b, &roots)
             .iter()
             .map(|s| s.end - s.start)
             .sum()
@@ -610,7 +734,7 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
         }
     }
     // Today's live/unwritten focus stretch can beat anything on record.
-    let today_data = day_data(&conn, &snap, today);
+    let today_data = day_data(&conn, &snap, today, &roots);
     if today_data.longest_focus_stretch > longest_focus_secs {
         longest_focus_secs = today_data.longest_focus_stretch;
         longest_focus_date = Some(today.to_string());
@@ -658,20 +782,95 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
 pub fn list_apps(state: State<Shared>) -> Result<Vec<AppOut>> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
-        .prepare("SELECT id, display_name, icon, category_id, process_name FROM apps ORDER BY display_name")
+        .prepare(
+            "SELECT id, display_name, icon, category_id, process_name, merged_into
+             FROM apps ORDER BY display_name",
+        )
         .map_err(err)?;
     let rows = stmt
         .query_map([], |r| {
+            let process_name: String = r.get(4)?;
             Ok(AppOut {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 icon: r.get(2)?,
                 category_id: r.get(3)?,
-                process_name: r.get(4)?,
+                is_background: db::is_background_process(&process_name),
+                process_name,
+                merged_into: r.get(5)?,
             })
         })
         .map_err(err)?;
     Ok(rows.flatten().collect())
+}
+
+/// All-time tracked seconds per presented app, for the Apps page. Merged rows
+/// are folded into their parent, so this is the same arithmetic the rest of the
+/// UI does.
+#[tauri::command]
+pub fn list_app_totals(state: State<Shared>) -> Result<Vec<(i64, i64)>> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    let roots = app_roots(&conn);
+
+    let mut totals: HashMap<i64, i64> = HashMap::new();
+    let mut stmt = conn
+        .prepare("SELECT app_id, SUM(end_ts - start_ts) FROM sessions GROUP BY app_id")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+        .map_err(err)?;
+    for (app_id, secs) in rows.flatten() {
+        *totals.entry(root_of(&roots, app_id)).or_insert(0) += secs;
+    }
+    // The in-progress session isn't written until it ends.
+    if snap.state == "active" {
+        if let (Some(app_id), Some(s_start)) = (snap.app_id, snap.session_start) {
+            let live = (Local::now().timestamp() - s_start).max(0);
+            *totals.entry(root_of(&roots, app_id)).or_insert(0) += live;
+        }
+    }
+
+    let mut out: Vec<(i64, i64)> = totals.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(out)
+}
+
+/// Attach `app_id` to `parent_id` (or detach with parent_id = None). Everything
+/// the child ever tracked is presented under the parent from here on.
+#[tauri::command]
+pub fn set_app_merge(state: State<Shared>, app_id: i64, parent_id: Option<i64>) -> Result<()> {
+    let conn = state.db.lock().unwrap();
+    if let Some(parent) = parent_id {
+        if parent == app_id {
+            return Err("An app can't be merged into itself".into());
+        }
+        // Walk the target's chain: merging into your own descendant would
+        // orphan both rows from any root.
+        let roots = app_roots(&conn);
+        if root_of(&roots, parent) == app_id {
+            return Err("That would merge an app into one of its own children".into());
+        }
+        conn.execute(
+            "UPDATE apps SET merged_into = ?1 WHERE id = ?2",
+            params![parent, app_id],
+        )
+        .map_err(err)?;
+        // Anything merged into the child follows it to the new parent, so a
+        // chain never gets longer than one hop.
+        conn.execute(
+            "UPDATE apps SET merged_into = ?1 WHERE merged_into = ?2",
+            params![parent, app_id],
+        )
+        .map_err(err)?;
+    } else {
+        conn.execute(
+            "UPDATE apps SET merged_into = NULL WHERE id = ?1",
+            params![app_id],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -791,16 +990,26 @@ pub fn get_app_detail(state: State<Shared>, app_id: i64) -> Result<AppDetail> {
     let week_start = day_bounds(today - ChronoDuration::days(today.weekday().num_days_from_monday() as i64)).0;
     let month_start = day_bounds(today.with_day(1).unwrap()).0;
 
+    // Anything merged into this app counts as this app.
+    let roots = app_roots(&conn);
+    let family = app_family(&roots, app_id);
+    let in_family = format!("app_id IN ({})", placeholders(family.len()));
+    let family_vals: Vec<SqlValue> = family.iter().map(|id| (*id).into()).collect();
+
     let sum_range = |start: i64, end: i64| -> i64 {
+        let mut args: Vec<SqlValue> = vec![start.into(), end.into()];
+        args.extend(family_vals.iter().cloned());
         let mut s: i64 = conn
             .query_row(
-                "SELECT COALESCE(SUM(MIN(end_ts, ?2) - MAX(start_ts, ?1)), 0)
-                 FROM sessions WHERE app_id = ?3 AND end_ts > ?1 AND start_ts < ?2",
-                params![start, end, app_id],
+                &format!(
+                    "SELECT COALESCE(SUM(MIN(end_ts, ?2) - MAX(start_ts, ?1)), 0)
+                     FROM sessions WHERE {in_family} AND end_ts > ?1 AND start_ts < ?2"
+                ),
+                params_from_iter(args),
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        if snap.state == "active" && snap.app_id == Some(app_id) {
+        if snap.state == "active" && snap.app_id.is_some_and(|a| family.contains(&a)) {
             if let Some(ss) = snap.session_start {
                 let now = Local::now().timestamp();
                 let (cs, ce) = (ss.max(start), now.min(end));
@@ -812,7 +1021,7 @@ pub fn get_app_detail(state: State<Shared>, app_id: i64) -> Result<AppDetail> {
         s
     };
 
-    let today_sessions: Vec<(i64, i64)> = sessions_in_range(&conn, &snap, t_start, t_end)
+    let today_sessions: Vec<(i64, i64)> = sessions_in_range(&conn, &snap, t_start, t_end, &roots)
         .into_iter()
         .filter(|s| s.app_id == app_id)
         .map(|s| (s.start, s.end))
@@ -820,22 +1029,24 @@ pub fn get_app_detail(state: State<Shared>, app_id: i64) -> Result<AppDetail> {
     let longest_today = today_sessions.iter().map(|(s, e)| e - s).max().unwrap_or(0);
     let longest_ever: i64 = conn
         .query_row(
-            "SELECT COALESCE(MAX(end_ts - start_ts), 0) FROM sessions WHERE app_id = ?1",
-            [app_id],
+            &format!("SELECT COALESCE(MAX(end_ts - start_ts), 0) FROM sessions WHERE {in_family}"),
+            params_from_iter(family_vals.clone()),
             |r| r.get(0),
         )
         .unwrap_or(0)
         .max(longest_today);
 
+    let mut title_args: Vec<SqlValue> = vec![(t_end - 7 * 86400).into()];
+    title_args.extend(family_vals.iter().cloned());
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT window_title, SUM(end_ts - start_ts) AS d FROM sessions
-             WHERE app_id = ?1 AND start_ts > ?2 AND window_title != ''
-             GROUP BY window_title ORDER BY d DESC LIMIT 8",
-        )
+             WHERE start_ts > ?1 AND window_title != '' AND {in_family}
+             GROUP BY window_title ORDER BY d DESC LIMIT 8"
+        ))
         .map_err(err)?;
     let titles: Vec<(String, i64)> = stmt
-        .query_map(params![app_id, t_end - 7 * 86400], |r| {
+        .query_map(params_from_iter(title_args), |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .map_err(err)?
@@ -942,6 +1153,7 @@ pub fn stop_focus(state: State<Shared>) -> Result<()> {
 pub fn get_streaks(state: State<Shared>) -> Result<Streaks> {
     let conn = state.db.lock().unwrap();
     let snap = state.snapshot.lock().unwrap().clone();
+    let roots = app_roots(&conn);
     let target: Option<i64> =
         db::get_setting(&conn, "streak_target_minutes").and_then(|v| v.parse().ok());
     let first_day: Option<i64> = conn
@@ -957,11 +1169,11 @@ pub fn get_streaks(state: State<Shared>) -> Result<Streaks> {
             .unwrap_or(today);
         // Today only counts once it's over; start from yesterday, but if today's
         // total already exceeds the target the streak is 0.
-        let today_total = summarize_day(&conn, &snap, today).total_secs;
+        let today_total = summarize_day(&conn, &snap, today, &roots).total_secs;
         if today_total <= target * 60 {
             let mut d = today - ChronoDuration::days(1);
             while d >= first_date {
-                if summarize_day(&conn, &snap, d).total_secs <= target * 60 {
+                if summarize_day(&conn, &snap, d, &roots).total_secs <= target * 60 {
                     under_target_days += 1;
                     d -= ChronoDuration::days(1);
                 } else {

@@ -7,6 +7,7 @@ import { Titlebar } from "./components/Titlebar";
 import { todayISO } from "./lib/format";
 import type { View } from "./lib/types";
 import { AppDetailModal } from "./views/AppDetailModal";
+import { Apps } from "./views/Apps";
 import { DayDetail } from "./views/DayDetail";
 import { Insights } from "./views/Insights";
 import { Month } from "./views/Month";
@@ -21,6 +22,7 @@ const SELF_TITLED: View[] = ["day", "month"];
 const TITLES: Record<Exclude<View, "day" | "month">, string> = {
   today: "Today",
   week: "This week",
+  apps: "Apps",
   insights: "Insights",
   timeline: "Timeline",
   settings: "Settings",
@@ -108,6 +110,7 @@ export default function App() {
               )}
               {view === "week" && <Week />}
               {view === "month" && <Month onOpenDay={openDay} />}
+              {view === "apps" && <Apps onOpenApp={setDetailApp} />}
               {view === "insights" && <Insights onOpenDay={openDay} />}
               {view === "timeline" && (
                 <Timeline onOpenDay={openDay} onOpenApp={setDetailApp} />

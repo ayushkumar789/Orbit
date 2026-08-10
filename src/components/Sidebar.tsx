@@ -45,6 +45,19 @@ const NAV: {
     ),
   },
   {
+    id: "apps",
+    label: "Apps",
+    color: "#FB7185",
+    icon: (c) => (
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none">
+        <rect x="2.4" y="2.4" width="5.6" height="5.6" rx="1.8" stroke={c} strokeWidth="1.5" />
+        <rect x="10" y="2.4" width="5.6" height="5.6" rx="1.8" stroke={c} strokeWidth="1.5" opacity="0.55" />
+        <rect x="2.4" y="10" width="5.6" height="5.6" rx="1.8" stroke={c} strokeWidth="1.5" opacity="0.55" />
+        <rect x="10" y="10" width="5.6" height="5.6" rx="1.8" fill={c} />
+      </svg>
+    ),
+  },
+  {
     id: "insights",
     label: "Insights",
     color: "#F9A8D4",

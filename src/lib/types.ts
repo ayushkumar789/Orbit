@@ -23,6 +23,10 @@ export interface AppOut {
   icon: string | null;
   category_id: number;
   process_name: string;
+  /** Set when this row is presented as part of another app. */
+  merged_into: number | null;
+  /** A Windows shell/host process rather than something deliberately used. */
+  is_background: boolean;
 }
 
 export interface CategoryOut {
@@ -123,6 +127,7 @@ export type View =
   | "day"
   | "week"
   | "month"
+  | "apps"
   | "insights"
   | "timeline"
   | "settings";

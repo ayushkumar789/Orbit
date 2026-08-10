@@ -49,8 +49,18 @@ export function Today({
   /** True while closed to the tray — unmounts it entirely. */
   hidden: boolean;
 }) {
-  const { snapshot, today, apps, catById, categories, streaks, theme, paused, settings } =
-    useOrbit();
+  const {
+    snapshot,
+    today,
+    apps,
+    catById,
+    categories,
+    streaks,
+    theme,
+    paused,
+    settings,
+    hideSystemApps,
+  } = useOrbit();
   const [now, setNow] = useState(() => Date.now() / 1000);
 
   useEffect(() => {
@@ -108,7 +118,18 @@ export function Today({
   const focusElapsed = snapshot.focus_started ? now - snapshot.focus_started : 0;
   const focusTotal = (today?.focus_secs ?? 0);
 
-  const maxAppSecs = today?.app_totals[0]?.[1] ?? 1;
+  // Listing-only filter: the ring, category totals and the day total above are
+  // all still computed from every tracked session.
+  const topApps = useMemo(
+    () =>
+      (today?.app_totals ?? []).filter(
+        ([appId]) => !hideSystemApps || !apps.get(appId)?.is_background,
+      ),
+    [today, apps, hideSystemApps],
+  );
+  const hiddenCount = (today?.app_totals ?? []).length - topApps.length;
+
+  const maxAppSecs = topApps[0]?.[1] ?? 1;
   const catTotal = today?.total_secs || 1;
 
   return (
@@ -426,13 +447,17 @@ export function Today({
       <Card className="col-span-5 p-5">
         <div className="flex items-center justify-between">
           <CardLabel>Top apps</CardLabel>
-          <span className="text-[11px] text-[var(--mist)]">click for details</span>
+          <span className="text-[11px] text-[var(--mist)]">
+            {hiddenCount > 0
+              ? `${hiddenCount} background hidden · click for details`
+              : "click for details"}
+          </span>
         </div>
         <div className="mt-3 flex flex-col gap-1">
-          {(today?.app_totals ?? []).length === 0 && (
+          {topApps.length === 0 && (
             <EmptyHint>Apps show up here as Orbit tracks them.</EmptyHint>
           )}
-          {(today?.app_totals ?? []).slice(0, 7).map(([appId, secs]) => {
+          {topApps.slice(0, 7).map(([appId, secs]) => {
             const app = apps.get(appId);
             if (!app) return null;
             const cat = catById.get(app.category_id);
