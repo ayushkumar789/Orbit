@@ -804,6 +804,30 @@ pub fn list_apps(state: State<Shared>) -> Result<Vec<AppOut>> {
     Ok(rows.flatten().collect())
 }
 
+/// Tracked seconds per presented app across a span of days — what Today's
+/// app_totals gives for one day, for a week or any other range.
+#[tauri::command]
+pub fn get_range_app_totals(
+    state: State<Shared>,
+    start_date: String,
+    num_days: i64,
+) -> Result<Vec<(i64, i64)>> {
+    let conn = state.db.lock().unwrap();
+    let snap = state.snapshot.lock().unwrap().clone();
+    let roots = app_roots(&conn);
+    let start = parse_date(&start_date)?;
+    let (from, _) = day_bounds(start);
+    let (to, _) = day_bounds(start + ChronoDuration::days(num_days.clamp(1, 62)));
+
+    let mut totals: HashMap<i64, i64> = HashMap::new();
+    for s in sessions_in_range(&conn, &snap, from, to, &roots) {
+        *totals.entry(s.app_id).or_insert(0) += s.end - s.start;
+    }
+    let mut out: Vec<(i64, i64)> = totals.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(out)
+}
+
 /// All-time tracked seconds per presented app, for the Apps page. Merged rows
 /// are folded into their parent, so this is the same arithmetic the rest of the
 /// UI does.

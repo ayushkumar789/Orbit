@@ -169,6 +169,7 @@ pub fn run() {
             commands::get_insights,
             commands::list_apps,
             commands::list_app_totals,
+            commands::get_range_app_totals,
             commands::set_app_merge,
             commands::set_app_category,
             commands::list_categories,

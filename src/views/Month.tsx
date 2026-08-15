@@ -72,6 +72,16 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
   const shiftMonth = (n: number) =>
     setFirst((f) => new Date(f.getFullYear(), f.getMonth() + n, 1));
 
+  const trackedDays = days.filter((d) => d.total_secs > 0);
+  const busiest = trackedDays.reduce<DaySummary | null>(
+    (best, d) => (!best || d.total_secs > best.total_secs ? d : best),
+    null,
+  );
+  const quietest = trackedDays.reduce<DaySummary | null>(
+    (least, d) => (!least || d.total_secs < least.total_secs ? d : least),
+    null,
+  );
+
   return (
     <div>
       <DateNav
@@ -99,7 +109,8 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
         animate="show"
         className="grid grid-cols-12 gap-4 pb-8"
       >
-      <Card className="col-span-4 p-5">
+      <div className="col-span-5 flex flex-col gap-4">
+      <Card className="p-5">
         <CardLabel>{first.toLocaleDateString([], { month: "long", year: "numeric" })}</CardLabel>
         <div className="mt-2 font-mono-num text-[32px] font-bold text-[var(--amber)]">
           <CountUp value={total} render={(v) => fmtDur(v)} />
@@ -107,99 +118,60 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
         <div className="mt-1 text-xs text-[var(--mist)]">
           avg <span className="font-mono-num font-semibold">{fmtDur(avg)}</span> across {tracked} tracked day{tracked === 1 ? "" : "s"}
         </div>
-      </Card>
-
-      <Card className="col-span-8 row-span-2 p-5">
-        <CardLabel>Calendar</CardLabel>
-        <div className="mt-3 grid grid-cols-7 gap-1.5">
-          {WEEKDAYS_MO.map((d) => (
-            <div
-              key={d}
-              className="pb-1 text-center text-[10px] font-bold uppercase tracking-wider text-[var(--mist)]"
-            >
-              {d}
+        {/* space reclaimed from the smaller calendar goes here rather than
+            being left blank */}
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--mist)]">
+              Busiest day
             </div>
-          ))}
-          {cells.map((d, i) => {
-            if (!d)
-              return <div key={`b-${i}`} className="aspect-square rounded-lg opacity-0" />;
-            const isToday = d.date === todayISO;
-            const isFuture = d.date > todayISO;
-            const intensity = d.total_secs / max;
-            const dayNum = Number(d.date.slice(8));
-            if (isFuture) {
-              return (
-                <div
-                  key={d.date}
-                  className="grid aspect-square place-items-center rounded-lg border border-dashed border-[var(--line)] opacity-45"
-                >
-                  <span className="text-[11px] font-medium text-[var(--mist)]">{dayNum}</span>
-                </div>
-              );
-            }
-            if (d.total_secs === 0) {
-              return (
-                <button
-                  key={d.date}
-                  onClick={() => onOpenDay(d.date)}
-                  title={`${d.date} — no activity`}
-                  className="hatch row-hover grid aspect-square place-items-center rounded-lg border border-[var(--line-soft)]"
-                >
-                  <span className="text-[11px] font-medium text-[var(--mist)] opacity-70">
-                    {dayNum}
-                  </span>
-                </button>
-              );
-            }
-            return (
-              <motion.button
-                key={d.date}
-                onClick={() => onOpenDay(d.date)}
-                title={`${d.date} — ${fmtDur(d.total_secs)} · open the day`}
-                initial={{ opacity: 0, scale: 0.85 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ delay: Math.min(i * 0.012, 0.4) }}
-                className="row-hover relative grid aspect-square cursor-pointer place-items-center overflow-hidden rounded-lg border"
-                style={{
-                  background: `color-mix(in oklab, var(--teal) ${Math.round(8 + intensity * 58)}%, var(--panel))`,
-                  borderColor: isToday
-                    ? "var(--teal)"
-                    : `color-mix(in oklab, var(--teal) ${Math.round(intensity * 40)}%, var(--line))`,
-                  boxShadow:
-                    isToday && theme === "dark" ? "0 0 12px var(--glow-teal)" : undefined,
-                }}
+            {busiest ? (
+              <button
+                onClick={() => onOpenDay(busiest.date)}
+                className="btn mt-0.5 block text-left"
               >
-                <span
-                  className="text-[11px] font-bold"
-                  style={{
-                    color:
-                      intensity > 0.55 && theme === "dark"
-                        ? "#06251f"
-                        : intensity > 0.55
-                          ? "#06342c"
-                          : "var(--text)",
-                  }}
-                >
-                  {dayNum}
-                </span>
-              </motion.button>
-            );
-          })}
-        </div>
-        <div className="mt-3 flex items-center justify-end gap-2 text-[10px] text-[var(--mist)]">
-          less
-          {[0.12, 0.3, 0.5, 0.72].map((v) => (
-            <span
-              key={v}
-              className="h-2.5 w-2.5 rounded-[4px]"
-              style={{ background: `color-mix(in oklab, var(--teal) ${Math.round(v * 100)}%, var(--panel))` }}
-            />
-          ))}
-          more
+                <div className="font-mono-num text-[17px] font-bold">
+                  {fmtDur(busiest.total_secs)}
+                </div>
+                <div className="text-[11px] text-[var(--mist)]">
+                  {new Date(`${busiest.date}T00:00:00`).toLocaleDateString([], {
+                    weekday: "short",
+                    day: "numeric",
+                  })}{" "}
+                  →
+                </div>
+              </button>
+            ) : (
+              <div className="mt-0.5 text-[13px] text-[var(--mist)]">—</div>
+            )}
+          </div>
+          <div className="rounded-xl border border-[var(--line)] px-3.5 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--mist)]">
+              Quietest tracked
+            </div>
+            {quietest ? (
+              <button
+                onClick={() => onOpenDay(quietest.date)}
+                className="btn mt-0.5 block text-left"
+              >
+                <div className="font-mono-num text-[17px] font-bold">
+                  {fmtDur(quietest.total_secs)}
+                </div>
+                <div className="text-[11px] text-[var(--mist)]">
+                  {new Date(`${quietest.date}T00:00:00`).toLocaleDateString([], {
+                    weekday: "short",
+                    day: "numeric",
+                  })}{" "}
+                  →
+                </div>
+              </button>
+            ) : (
+              <div className="mt-0.5 text-[13px] text-[var(--mist)]">—</div>
+            )}
+          </div>
         </div>
       </Card>
-
-      <Card className="col-span-4 p-5">
+      <Card className="p-5">
         <CardLabel>Focus this month</CardLabel>
         <div className="mt-2 font-mono-num text-[28px] font-bold text-[var(--violet)]">
           <CountUp value={days.reduce((a, d) => a + d.focus_secs, 0)} render={(v) => fmtDur(v)} />
@@ -209,19 +181,11 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
           {days.filter((d) => d.focus_secs > 0).length === 1 ? "" : "s"} with focus sessions
         </div>
       </Card>
-
-      <Card className="col-span-12 p-5">
-        <CardLabel>Trend</CardLabel>
-        <div className="mt-2">
-          <TrendChart data={chartData} accent="var(--amber)" height={210} id="month" />
-        </div>
-      </Card>
-
-      <Card className="col-span-12 p-5">
+      <Card className="flex-1 p-5">
         <CardLabel>Categories this month</CardLabel>
-        <div className="mt-3 grid grid-cols-2 gap-x-8 gap-y-2.5">
+        <div className="mt-3 grid grid-cols-1 gap-y-2.5">
           {catMonth.length === 0 && (
-            <div className="col-span-2 rounded-xl border border-dashed border-[var(--line)] px-4 py-5 text-center text-xs text-[var(--mist)]">
+            <div className="rounded-xl border border-dashed border-[var(--line)] px-4 py-5 text-center text-xs text-[var(--mist)]">
               {isCurrentMonth ? "Nothing tracked this month yet." : "Nothing tracked this month."}
             </div>
           )}
@@ -255,6 +219,107 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
           })}
         </div>
       </Card>
+      </div>
+      <div className="col-span-7 flex flex-col gap-4">
+      <Card className="p-5">
+        <CardLabel>Calendar</CardLabel>
+        {/* Cells stay square but the grid is capped, so a wide monitor gets a
+            readable calendar instead of one that pushes the page below the
+            fold. It still shrinks normally on a narrow window. */}
+        <div className="mt-3 grid grid-cols-7 gap-1.5" style={{ maxWidth: 460 }}>
+          {WEEKDAYS_MO.map((d) => (
+            <div
+              key={d}
+              className="pb-1 text-center text-[11px] font-bold uppercase tracking-wider text-[var(--mist)]"
+            >
+              {d}
+            </div>
+          ))}
+          {cells.map((d, i) => {
+            if (!d)
+              return <div key={`b-${i}`} className="aspect-square rounded-lg opacity-0" />;
+            const isToday = d.date === todayISO;
+            const isFuture = d.date > todayISO;
+            const intensity = d.total_secs / max;
+            const dayNum = Number(d.date.slice(8));
+            if (isFuture) {
+              return (
+                <div
+                  key={d.date}
+                  className="grid aspect-square place-items-center rounded-lg border border-dashed border-[var(--line)] opacity-45"
+                >
+                  <span className="text-[12px] font-semibold text-[var(--mist)]">{dayNum}</span>
+                </div>
+              );
+            }
+            if (d.total_secs === 0) {
+              return (
+                <button
+                  key={d.date}
+                  onClick={() => onOpenDay(d.date)}
+                  title={`${d.date} — no activity`}
+                  className="hatch row-hover grid aspect-square place-items-center rounded-lg border border-[var(--line-soft)]"
+                >
+                  <span className="text-[12px] font-semibold text-[var(--mist)] opacity-70">
+                    {dayNum}
+                  </span>
+                </button>
+              );
+            }
+            return (
+              <motion.button
+                key={d.date}
+                onClick={() => onOpenDay(d.date)}
+                title={`${d.date} — ${fmtDur(d.total_secs)} · open the day`}
+                initial={{ opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ delay: Math.min(i * 0.012, 0.4) }}
+                className="row-hover relative grid aspect-square cursor-pointer place-items-center overflow-hidden rounded-lg border"
+                style={{
+                  background: `color-mix(in oklab, var(--teal) ${Math.round(8 + intensity * 58)}%, var(--panel))`,
+                  borderColor: isToday
+                    ? "var(--teal)"
+                    : `color-mix(in oklab, var(--teal) ${Math.round(intensity * 40)}%, var(--line))`,
+                  boxShadow:
+                    isToday && theme === "dark" ? "0 0 12px var(--glow-teal)" : undefined,
+                }}
+              >
+                <span
+                  className="text-[13px] font-bold"
+                  style={{
+                    color:
+                      intensity > 0.55 && theme === "dark"
+                        ? "#06251f"
+                        : intensity > 0.55
+                          ? "#06342c"
+                          : "var(--text)",
+                  }}
+                >
+                  {dayNum}
+                </span>
+              </motion.button>
+            );
+          })}
+        </div>
+        <div className="mt-3 flex items-center justify-end gap-2 text-[10px] text-[var(--mist)]" style={{ maxWidth: 460 }}>
+          less
+          {[0.12, 0.3, 0.5, 0.72].map((v) => (
+            <span
+              key={v}
+              className="h-2.5 w-2.5 rounded-[4px]"
+              style={{ background: `color-mix(in oklab, var(--teal) ${Math.round(v * 100)}%, var(--panel))` }}
+            />
+          ))}
+          more
+        </div>
+      </Card>
+      <Card className="flex-1 p-5">
+        <CardLabel>Trend</CardLabel>
+        <div className="mt-2">
+          <TrendChart data={chartData} accent="var(--amber)" height={210} id="month" />
+        </div>
+      </Card>
+      </div>
       </motion.div>
     </div>
   );

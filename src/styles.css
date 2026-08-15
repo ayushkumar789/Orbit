@@ -25,6 +25,9 @@
     0 44px 88px -36px rgba(2, 6, 16, 0.7);
   --glow-teal: rgba(94, 234, 212, 0.35);
   --blob-opacity: 0.5;
+  /* rings read as texture, not decoration — keep them near the noise floor */
+  --orbit-ring-opacity: 0.5;
+  --orbit-body-opacity: 0.75;
   --track: rgba(31, 42, 68, 0.6);
   --heat-empty: rgba(138, 147, 168, 0.1);
   color-scheme: dark;
@@ -53,6 +56,8 @@
     0 44px 88px -36px rgba(23, 31, 60, 0.22);
   --glow-teal: rgba(12, 169, 152, 0.25);
   --blob-opacity: 0.42;
+  --orbit-ring-opacity: 0.75;
+  --orbit-body-opacity: 0.85;
   --track: rgba(223, 229, 241, 0.9);
   --heat-empty: rgba(93, 102, 121, 0.08);
   color-scheme: light;
@@ -351,6 +356,70 @@ body {
   .glitter-dot {
     animation: none !important;
     opacity: 0.25;
+  }
+}
+
+/* ---------- Ambient orbit rings ---------- */
+
+.orbits {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.orbit {
+  position: absolute;
+  /* transform (tilt + squash) is set per-orbit inline */
+}
+
+.orbit-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1px solid
+    color-mix(in oklab, var(--orbit-color) 26%, transparent);
+  opacity: var(--orbit-ring-opacity);
+}
+
+.orbit-body {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--orbit-color);
+  box-shadow: 0 0 10px 2px color-mix(in oklab, var(--orbit-color) 55%, transparent);
+  opacity: var(--orbit-body-opacity);
+  offset-path: var(--orbit-path);
+  offset-anchor: 50% 50%;
+  /* the body is a circle, so keep it from spinning about its own centre */
+  offset-rotate: 0deg;
+  animation: orbit-travel var(--orbit-dur, 50s) linear infinite;
+  animation-delay: var(--orbit-delay, 0s);
+  will-change: offset-distance;
+}
+
+@keyframes orbit-travel {
+  from {
+    offset-distance: 0%;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+
+.ambient.paused .orbit-body {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbit-body {
+    animation: none !important;
+    /* park each body where its delay would have placed it, so the static
+       frame still looks like six unrelated orbits rather than a row of dots */
+    offset-distance: var(--orbit-start, 0%);
   }
 }
 

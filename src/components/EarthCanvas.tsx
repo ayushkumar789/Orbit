@@ -74,9 +74,13 @@ function ResilientCanvas({
       fallback={fallback}
     >
       <ContextGuard onFatal={onFatal} />
-      <ambientLight intensity={0.32} />
-      {/* the "sun", off to the upper left so a terminator wraps the limb */}
-      <directionalLight position={[-3.5, 1.4, 2.6]} intensity={2.7} />
+      {/* Three lights, each with a job: the sun makes the terminator, the fill
+          keeps the night side legible instead of pure black, and the ambient
+          lifts the whole globe so surface detail reads at this small size.
+          Raising the sun alone just blows out the lit half. */}
+      <ambientLight intensity={0.72} />
+      <directionalLight position={[-3.5, 1.4, 2.6]} intensity={5.2} />
+      <directionalLight position={[3.2, -0.8, -1.6]} intensity={0.9} color="#7fa8d8" />
       <Globe spinning={spinning} />
     </Canvas>
   );

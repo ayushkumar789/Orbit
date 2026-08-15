@@ -108,7 +108,7 @@ export default function App() {
               {view === "day" && (
                 <DayDetail date={dayDate} onChangeDate={setDayDate} onOpenApp={setDetailApp} />
               )}
-              {view === "week" && <Week />}
+              {view === "week" && <Week onOpenApp={setDetailApp} onOpenDay={openDay} />}
               {view === "month" && <Month onOpenDay={openDay} />}
               {view === "apps" && <Apps onOpenApp={setDetailApp} />}
               {view === "insights" && <Insights onOpenDay={openDay} />}
