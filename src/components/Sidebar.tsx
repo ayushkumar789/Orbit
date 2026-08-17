@@ -121,12 +121,15 @@ export function Sidebar({
   onNavigate,
   animPaused,
   hidden,
+  updateBadge,
 }: {
   view: View;
   onNavigate: (v: View) => void;
   animPaused: boolean;
   /** Closed to tray — drop the glitter layer rather than merely pausing it. */
   hidden: boolean;
+  /** An update is waiting; marks Settings without interrupting anything. */
+  updateBadge?: boolean;
 }) {
   const dots = useMemo<Dot[]>(() => {
     const colors = ["var(--teal)", "var(--violet)", "var(--amber)", "#7DD3FC"];
@@ -208,6 +211,13 @@ export function Sidebar({
                 {item.icon(item.color)}
               </span>
               <span className="relative">{item.label}</span>
+              {updateBadge && item.id === "settings" && !active && (
+                <span
+                  className="absolute right-3 h-1.5 w-1.5 rounded-full"
+                  style={{ background: "var(--teal)", boxShadow: "0 0 8px var(--teal)" }}
+                  title="An update is available"
+                />
+              )}
               {active && (
                 <motion.span
                   layoutId="nav-tick"

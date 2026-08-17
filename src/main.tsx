@@ -10,6 +10,7 @@ import "@fontsource/jetbrains-mono/700.css";
 import "./styles.css";
 import App from "./App";
 import { OrbitProvider } from "./lib/store";
+import { UpdaterProvider } from "./lib/updater";
 
 // No StrictMode: its dev-only double-mount force-loses the day ring's WebGL
 // context and hands the remount a dead canvas (white square). Production
@@ -17,6 +18,8 @@ import { OrbitProvider } from "./lib/store";
 // checks in dev.
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <OrbitProvider>
-    <App />
+    <UpdaterProvider>
+      <App />
+    </UpdaterProvider>
   </OrbitProvider>,
 );

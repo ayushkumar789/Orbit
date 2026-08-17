@@ -7,6 +7,7 @@ import { Card, CardLabel, gridStagger } from "../components/Card";
 import { api } from "../lib/api";
 import { fmtDur, fmtSecondsSetting, themedColor } from "../lib/format";
 import { useOrbit } from "../lib/store";
+import { useUpdater } from "../lib/updater";
 import type { ThemeSetting } from "../lib/types";
 
 const SWATCHES = [
@@ -88,6 +89,8 @@ export function Settings() {
         </div>
       </Card>
 
+      <UpdatesCard />
+
       {/* Categories */}
       <Card className="col-span-7 p-5">
         <div className="flex items-center justify-between">
@@ -157,6 +160,69 @@ export function Settings() {
 }
 
 /* ---------- pieces ---------- */
+
+function UpdatesCard() {
+  const { stage, version, error, lastChecked, upToDate, checkNow, install, restart } = useUpdater();
+  const checking = stage === "checking";
+
+  return (
+    <Card className="col-span-12 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <CardLabel>Updates</CardLabel>
+          <div className="mt-1.5 text-[13px]">
+            {stage === "ready" ? (
+              <>
+                <span className="font-semibold">Orbit {version} installed.</span>{" "}
+                <span className="text-[var(--mist)]">Restart to start using it.</span>
+              </>
+            ) : stage === "downloading" ? (
+              <span className="font-semibold">Downloading {version}…</span>
+            ) : stage === "available" ? (
+              <span className="font-semibold">Orbit {version} is available.</span>
+            ) : stage === "error" ? (
+              <span className="text-[var(--danger)]">Couldn't check for updates — {error}</span>
+            ) : upToDate ? (
+              <span className="text-[var(--mist)]">
+                Orbit is up to date
+                {lastChecked ? ` — checked ${lastChecked.toLocaleTimeString()}` : ""}.
+              </span>
+            ) : (
+              <span className="text-[var(--mist)]">
+                Orbit checks for a new version shortly after each launch.
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2.5">
+          {stage === "available" && (
+            <button
+              onClick={install}
+              className="btn rounded-xl bg-[var(--teal)] px-4 py-2 text-[13px] font-bold text-[#0b0f19]"
+            >
+              Install update
+            </button>
+          )}
+          {stage === "ready" && (
+            <button
+              onClick={restart}
+              className="btn rounded-xl bg-[var(--teal)] px-4 py-2 text-[13px] font-bold text-[#0b0f19]"
+            >
+              Restart now
+            </button>
+          )}
+          <button
+            onClick={checkNow}
+            disabled={checking || stage === "downloading"}
+            className="btn rounded-xl border border-[var(--line)] bg-[var(--panel-2)] px-4 py-2 text-[13px] font-bold disabled:opacity-50"
+          >
+            {checking ? "Checking…" : "Check for updates"}
+          </button>
+        </div>
+      </div>
+    </Card>
+  );
+}
 
 /**
  * Stops the slider lands on, in seconds. Every stop past a minute is a whole

@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { AmbientBackground } from "./components/AmbientBackground";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
+import { UpdateBanner } from "./components/UpdateBanner";
+import { useUpdater } from "./lib/updater";
 import { todayISO } from "./lib/format";
 import type { View } from "./lib/types";
 import { AppDetailModal } from "./views/AppDetailModal";
@@ -33,6 +35,7 @@ export default function App() {
   const [detailApp, setDetailApp] = useState<number | null>(null);
   const [dayDate, setDayDate] = useState<string>(() => todayISO());
   const [animPaused, setAnimPaused] = useState(false);
+  const { banner: updateBanner } = useUpdater();
   const [hidden, setHidden] = useState(false);
 
   const openDay = (date: string) => {
@@ -82,8 +85,15 @@ export default function App() {
       <AmbientBackground paused={animPaused} hidden={hidden} />
       <Titlebar />
       <div className="relative z-10 flex min-h-0 flex-1">
-        <Sidebar view={view} onNavigate={setView} animPaused={animPaused} hidden={hidden} />
+        <Sidebar
+          view={view}
+          onNavigate={setView}
+          animPaused={animPaused}
+          hidden={hidden}
+          updateBadge={updateBanner}
+        />
         <main className="min-w-0 flex-1 overflow-y-auto px-6 pt-1">
+          <UpdateBanner />
           <AnimatePresence mode="wait">
             <motion.div
               key={view}

@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.1.0"
+version = "0.7.0"
 description = "Orbit — a local, private digital wellbeing tracker for Windows"
 authors = ["Ayush Kumar Panigrahi"]
 edition = "2021"
@@ -24,6 +24,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 chrono = "0.4"
 png = "0.17"
 base64 = "0.22"
+tauri-plugin-updater = "2.10.1"
+tauri-plugin-process = "2.3.1"
 
 # Matches the version Tauri 2.11 links, so PlatformWebview::controller() hands
 # back an ICoreWebView2Controller from the same bindings we call into.

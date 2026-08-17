@@ -16,6 +16,8 @@
     "core:window:allow-is-maximized",
     "core:window:allow-close",
     "core:window:allow-hide",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "updater:default",
+    "process:allow-restart"
   ]
 }
