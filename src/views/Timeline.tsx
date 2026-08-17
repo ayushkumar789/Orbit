@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { Card, CardLabel } from "../components/Card";
+import { ConfirmAction } from "../components/ConfirmAction";
 import { api } from "../lib/api";
 import { fmtClock, fmtDur, localISO, themedColor, todayISO } from "../lib/format";
 import { useOrbit } from "../lib/store";
@@ -17,7 +18,7 @@ export function Timeline({
   onOpenDay: (date: string) => void;
   onOpenApp: (appId: number) => void;
 }) {
-  const { apps, catById, categories, theme } = useOrbit();
+  const { apps, catById, categories, theme, dataVersion, invalidate } = useOrbit();
   const [rows, setRows] = useState<TimelineSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [done, setDone] = useState(false);
@@ -26,6 +27,17 @@ export function Timeline({
   const [appId, setAppId] = useState<number | "">("");
   const [categoryId, setCategoryId] = useState<number | "">("");
   const reqId = useRef(0);
+  // Row ids chosen for deletion. The live session has id -1 and is not stored,
+  // so it can never be selected.
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+
+  const toggle = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 220);
@@ -46,13 +58,14 @@ export function Timeline({
     const id = ++reqId.current;
     setLoading(true);
     setDone(false);
+    setSelected(new Set());
     api.getTimeline({ ...filters, limit: PAGE }).then((r) => {
       if (reqId.current !== id) return;
       setRows(r);
       setDone(r.length < PAGE);
       setLoading(false);
     });
-  }, [filters]);
+  }, [filters, dataVersion]);
 
   const loadMore = async () => {
     const oldest = rows[rows.length - 1];
@@ -112,7 +125,9 @@ export function Timeline({
           className="cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2.5 py-2 text-[12px] font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
         >
           <option value="">All apps</option>
-          {[...apps.values()].map((a) => (
+          {[...apps.values()]
+            .filter((a) => !a.hidden && a.merged_into == null)
+            .map((a) => (
             <option key={a.id} value={a.id}>
               {a.name}
             </option>
@@ -143,6 +158,36 @@ export function Timeline({
           </button>
         )}
       </Card>
+
+      {selected.size > 0 && (
+        <Card className="mb-4 flex flex-wrap items-center gap-3 border-[color-mix(in_oklab,var(--danger)_35%,var(--line))] p-3">
+          <span className="font-mono-num text-[13px] font-bold">
+            {selected.size} session{selected.size === 1 ? "" : "s"} selected
+          </span>
+          <span className="text-[11px] text-[var(--mist)]">
+            {fmtDur(
+              rows.filter((r) => selected.has(r.id)).reduce((a, r) => a + (r.end - r.start), 0),
+            )}{" "}
+            of tracked time
+          </span>
+          <div className="flex-1" />
+          <button
+            onClick={() => setSelected(new Set())}
+            className="btn rounded-lg border border-[var(--line)] px-3 py-1.5 text-[12px] font-bold text-[var(--mist)] hover:text-[var(--text)]"
+          >
+            Clear selection
+          </button>
+          <ConfirmAction
+            label="Delete permanently"
+            question={`Permanently delete ${selected.size} session${selected.size === 1 ? "" : "s"}? Totals will drop and this cannot be undone.`}
+            onConfirm={async () => {
+              await api.deleteSessions([...selected]);
+              setSelected(new Set());
+              await invalidate();
+            }}
+          />
+        </Card>
+      )}
 
       {loading && rows.length === 0 && (
         <div className="py-10 text-center text-sm text-[var(--mist)]">Searching…</div>
@@ -188,15 +233,26 @@ export function Timeline({
                   const app = apps.get(s.app_id);
                   const cat = catById.get(app?.category_id ?? -1);
                   const color = themedColor(s.is_focus ? focusColor : (cat?.color ?? "#94A3B8"), theme);
+                  const selectable = s.id >= 0;
                   return (
-                    <button
+                    <div
                       key={`${s.id}-${s.start}`}
-                      onClick={() => onOpenApp(s.app_id)}
                       className="row-hover flex items-center gap-3 px-2 py-1.5 text-left"
                     >
-                      <span className="font-mono-num w-[74px] shrink-0 text-[11px] text-[var(--mist)]">
+                      <input
+                        type="checkbox"
+                        checked={selected.has(s.id)}
+                        disabled={!selectable}
+                        onChange={() => toggle(s.id)}
+                        title={selectable ? "Select for deletion" : "In progress — not saved yet"}
+                        className="h-3.5 w-3.5 shrink-0 accent-[var(--danger)] disabled:opacity-25"
+                      />
+                      <button
+                        onClick={() => onOpenApp(s.app_id)}
+                        className="btn font-mono-num w-[74px] shrink-0 text-left text-[11px] text-[var(--mist)]"
+                      >
                         {fmtClock(s.start)}
-                      </span>
+                      </button>
                       <span
                         className="h-5 w-1 shrink-0 rounded-full"
                         style={{ background: color }}
@@ -220,7 +276,7 @@ export function Timeline({
                       <span className="font-mono-num w-[56px] shrink-0 text-right text-[12px] font-semibold">
                         {fmtDur(s.end - s.start)}
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

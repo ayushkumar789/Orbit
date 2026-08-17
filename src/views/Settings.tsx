@@ -149,16 +149,7 @@ export function Settings() {
       </Card>
 
       {/* Data */}
-      <Card className="col-span-6 p-5">
-        <CardLabel>Export</CardLabel>
-        <div className="mt-2 text-[13px] text-[var(--mist)]">
-          Full session history, straight from the local database.
-        </div>
-        <div className="mt-3 flex gap-2.5">
-          <ExportButton format="csv" />
-          <ExportButton format="json" />
-        </div>
-      </Card>
+      <ExportCard />
 
       <DangerZone />
     </motion.div>
@@ -230,16 +221,19 @@ function IdleThreshold({ value, onChange }: { value: number; onChange: (v: numbe
  * visible rather than hidden in a dropdown.
  */
 function AppManager() {
-  const { apps, catById, categories, theme, refreshMeta, hideSystemApps } = useOrbit();
+  const { apps, catById, categories, theme, refreshMeta, hideSystemApps, invalidate } =
+    useOrbit();
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const all = [...apps.values()];
   const roots = all.filter((a) => a.merged_into == null);
+  const visibleRoots = roots.filter((a) => !a.hidden);
+  const hiddenApps = roots.filter((a) => a.hidden);
   const hiding = hideSystemApps && !showAll;
-  const listed = hiding ? roots.filter((a) => !a.is_background) : roots;
-  const hiddenCount = roots.length - listed.length;
+  const listed = hiding ? visibleRoots.filter((a) => !a.is_background) : visibleRoots;
+  const hiddenCount = visibleRoots.length - listed.length;
 
   const childrenOf = (id: number) => all.filter((a) => a.merged_into === id);
 
@@ -249,6 +243,20 @@ function AppManager() {
     try {
       await api.setAppMerge(appId, parentId);
       await refreshMeta();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const setHidden = async (appId: number, hidden: boolean) => {
+    setBusy(appId);
+    setError(null);
+    try {
+      await api.setAppHidden(appId, hidden);
+      // Every view lists apps, so they all need to re-fetch, not just this one.
+      await invalidate();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -307,7 +315,7 @@ function AppManager() {
                     className="w-[86px] cursor-pointer rounded-lg border border-[var(--line)] bg-[var(--panel)] px-2 py-1 text-xs font-semibold text-[var(--mist)] transition-colors hover:text-[var(--text)]"
                   >
                     <option value="">Merge…</option>
-                    {roots
+                    {visibleRoots
                       .filter((p) => p.id !== app.id)
                       .sort((a, b) => a.name.localeCompare(b.name))
                       .map((p) => (
@@ -316,6 +324,14 @@ function AppManager() {
                         </option>
                       ))}
                   </select>
+                  <button
+                    onClick={() => setHidden(app.id, true)}
+                    disabled={busy === app.id}
+                    title="Hide this app from every list. Its time still counts toward all totals."
+                    className="btn shrink-0 rounded-lg border border-[var(--line)] px-2 py-1 text-xs font-semibold text-[var(--mist)] hover:text-[var(--text)] disabled:opacity-40"
+                  >
+                    Hide
+                  </button>
                 </div>
                 {kids.map((kid) => (
                   <div
@@ -359,6 +375,39 @@ function AppManager() {
         >
           Hide background processes
         </button>
+      )}
+
+      {/* Listed separately so what's currently hidden is always findable. */}
+      {hiddenApps.length > 0 && (
+        <div className="mt-4 rounded-xl border border-[var(--line)] p-3">
+          <div className="flex items-baseline justify-between">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--mist)]">
+              Hidden apps
+            </div>
+            <span className="text-[10px] text-[var(--mist)]">
+              still counted in every total — just never named
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1">
+            {hiddenApps
+              .sort((a, b) => a.name.localeCompare(b.name))
+              .map((app) => (
+                <div key={app.id} className="row-hover flex items-center gap-2.5 px-2 py-1.5">
+                  <AppIcon icon={app.icon} name={app.name} size={20} className="opacity-60" />
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--mist)]">
+                    {app.name}
+                  </span>
+                  <button
+                    onClick={() => setHidden(app.id, false)}
+                    disabled={busy === app.id}
+                    className="btn shrink-0 rounded-lg border border-[var(--line)] px-2.5 py-1 text-xs font-semibold text-[var(--mist)] hover:text-[var(--text)] disabled:opacity-40"
+                  >
+                    Unhide
+                  </button>
+                </div>
+              ))}
+          </div>
+        </div>
       )}
     </div>
   );
@@ -617,11 +666,13 @@ function LimitsManager() {
         >
           <option value="">Choose…</option>
           {kind === "app"
-            ? [...apps.values()].map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))
+            ? [...apps.values()]
+                .filter((a) => !a.hidden && a.merged_into == null)
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))
             : categories
                 .filter((c) => c.name !== "Focus")
                 .map((c) => (
@@ -680,7 +731,48 @@ function TargetInput({
   );
 }
 
-function ExportButton({ format }: { format: "csv" | "json" }) {
+function ExportCard() {
+  const { apps } = useOrbit();
+  const [includeHidden, setIncludeHidden] = useState(false);
+  const anyHidden = [...apps.values()].some((a) => a.hidden && a.merged_into == null);
+
+  return (
+    <Card className="col-span-6 p-5">
+      <CardLabel>Export</CardLabel>
+      <div className="mt-2 text-[13px] text-[var(--mist)]">
+        Full session history, straight from the local database.
+      </div>
+      {anyHidden && (
+        <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-[12px]">
+          <input
+            type="checkbox"
+            checked={includeHidden}
+            onChange={(e) => setIncludeHidden(e.target.checked)}
+            className="mt-0.5 h-3.5 w-3.5 accent-[var(--teal)]"
+          />
+          <span>
+            <span className="font-semibold">Include hidden apps</span>
+            <span className="block text-[11px] text-[var(--mist)]">
+              hidden apps are left out of exports unless you ask for them
+            </span>
+          </span>
+        </label>
+      )}
+      <div className="mt-3 flex gap-2.5">
+        <ExportButton format="csv" includeHidden={includeHidden} />
+        <ExportButton format="json" includeHidden={includeHidden} />
+      </div>
+    </Card>
+  );
+}
+
+function ExportButton({
+  format,
+  includeHidden,
+}: {
+  format: "csv" | "json";
+  includeHidden: boolean;
+}) {
   const [state, setState] = useState<"idle" | "done">("idle");
   return (
     <button
@@ -690,7 +782,7 @@ function ExportButton({ format }: { format: "csv" | "json" }) {
           filters: [{ name: format.toUpperCase(), extensions: [format] }],
         });
         if (path) {
-          await api.exportData(format, path);
+          await api.exportData(format, path, includeHidden);
           setState("done");
           setTimeout(() => setState("idle"), 2000);
         }

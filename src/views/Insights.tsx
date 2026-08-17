@@ -12,7 +12,7 @@ const WINDOWS = [30, 90, 365];
 
 /** Patterns rather than totals — how the days rhyme, and what the records are. */
 export function Insights({ onOpenDay }: { onOpenDay: (date: string) => void }) {
-  const { apps } = useOrbit();
+  const { apps, dataVersion } = useOrbit();
   const [data, setData] = useState<InsightsData | null>(null);
   const [days, setDays] = useState(30);
 
@@ -28,7 +28,7 @@ export function Insights({ onOpenDay }: { onOpenDay: (date: string) => void }) {
       stale = true;
       clearInterval(t);
     };
-  }, [days]);
+  }, [days, dataVersion]);
 
   const peakHour = useMemo(() => {
     if (!data) return -1;

@@ -23,7 +23,7 @@ export function Week({
   onOpenApp: (appId: number) => void;
   onOpenDay: (date: string) => void;
 }) {
-  const { catById, theme, apps, hideSystemApps } = useOrbit();
+  const { catById, theme, apps, hideSystemApps, dataVersion } = useOrbit();
   const [days, setDays] = useState<DaySummary[]>([]);
   const [lastWeek, setLastWeek] = useState<DaySummary[]>([]);
   const [appTotals, setAppTotals] = useState<[number, number][]>([]);
@@ -38,7 +38,7 @@ export function Week({
     load();
     const t = setInterval(load, 30_000);
     return () => clearInterval(t);
-  }, []);
+  }, [dataVersion]);
 
   // Listing-only filter, same rule as Today: totals above still count everything.
   const topApps = useMemo(

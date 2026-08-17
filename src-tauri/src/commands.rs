@@ -51,6 +51,8 @@ pub struct AppOut {
     pub merged_into: Option<i64>,
     /// A Windows shell/host process rather than something deliberately used.
     pub is_background: bool,
+    /// Hidden from every list in the UI. Its time still counts everywhere.
+    pub hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -185,6 +187,29 @@ fn app_roots(conn: &Connection) -> HashMap<i64, i64> {
 
 fn root_of(roots: &HashMap<i64, i64>, id: i64) -> i64 {
     *roots.get(&id).unwrap_or(&id)
+}
+
+/// Raw app ids whose *presented* app is hidden — hiding a parent hides
+/// everything merged into it, since they all surface under the parent's name.
+/// These rows are dropped from anything that would print an app name; they are
+/// deliberately still counted by totals, category breakdowns and the day ring.
+fn hidden_app_ids(conn: &Connection, roots: &HashMap<i64, i64>) -> HashSet<i64> {
+    let mut hidden_roots: HashSet<i64> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id FROM apps WHERE hidden = 1") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+            for id in rows.flatten() {
+                hidden_roots.insert(root_of(roots, id));
+            }
+        }
+    }
+    if hidden_roots.is_empty() {
+        return HashSet::new();
+    }
+    roots
+        .iter()
+        .filter(|(_, root)| hidden_roots.contains(root))
+        .map(|(id, _)| *id)
+        .collect()
 }
 
 /// Sessions overlapping [start, end), clamped, plus the live in-progress
@@ -380,7 +405,15 @@ fn day_data(
         last_app = Some(s.app_id);
     }
 
-    let mut app_totals: Vec<(i64, i64)> = apps.into_iter().collect();
+    // total_secs, cat_totals and the session list keep every app — only the
+    // per-app breakdown, which is the thing that prints names, drops hidden
+    // ones. apps_used counts the same filtered set so the card and the list
+    // can't disagree.
+    let hidden = hidden_app_ids(conn, roots);
+    let mut app_totals: Vec<(i64, i64)> = apps
+        .into_iter()
+        .filter(|(id, _)| !hidden.contains(id))
+        .collect();
     app_totals.sort_by(|a, b| b.1.cmp(&a.1));
     let mut cat_totals: Vec<(i64, i64)> = cats.into_iter().collect();
     cat_totals.sort_by(|a, b| b.1.cmp(&a.1));
@@ -476,6 +509,19 @@ pub fn get_timeline(
                 None => matching,
             });
         }
+    }
+    // Hidden apps are removed in SQL rather than after the fact, so a page of
+    // `limit` rows is still a full page of visible ones.
+    let hidden = hidden_app_ids(&conn, &roots);
+    if !hidden.is_empty() {
+        id_filter = Some(match id_filter {
+            Some(prev) => prev.into_iter().filter(|i| !hidden.contains(i)).collect(),
+            None => roots
+                .keys()
+                .copied()
+                .filter(|i| !hidden.contains(i))
+                .collect(),
+        });
     }
     if id_filter.as_ref().is_some_and(|v| v.is_empty()) {
         return Ok(Vec::new());
@@ -667,8 +713,10 @@ pub fn get_insights(state: State<Shared>, window_days: i64) -> Result<Insights> 
     }
     let late_night_secs: i64 = hour_secs[0..5].iter().sum();
 
+    let hidden = hidden_app_ids(&conn, &roots);
     let mut top_apps: Vec<(i64, i64, i64)> = app_secs
         .iter()
+        .filter(|(id, _)| !hidden.contains(id))
         .map(|(id, secs)| (*id, app_days.get(id).map_or(0, |d| d.len() as i64), *secs))
         .collect();
     top_apps.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
@@ -783,7 +831,7 @@ pub fn list_apps(state: State<Shared>) -> Result<Vec<AppOut>> {
     let conn = state.db.lock().unwrap();
     let mut stmt = conn
         .prepare(
-            "SELECT id, display_name, icon, category_id, process_name, merged_into
+            "SELECT id, display_name, icon, category_id, process_name, merged_into, hidden
              FROM apps ORDER BY display_name",
         )
         .map_err(err)?;
@@ -798,6 +846,7 @@ pub fn list_apps(state: State<Shared>) -> Result<Vec<AppOut>> {
                 is_background: db::is_background_process(&process_name),
                 process_name,
                 merged_into: r.get(5)?,
+                hidden: r.get::<_, i64>(6)? != 0,
             })
         })
         .map_err(err)?;
@@ -819,8 +868,12 @@ pub fn get_range_app_totals(
     let (from, _) = day_bounds(start);
     let (to, _) = day_bounds(start + ChronoDuration::days(num_days.clamp(1, 62)));
 
+    let hidden = hidden_app_ids(&conn, &roots);
     let mut totals: HashMap<i64, i64> = HashMap::new();
     for s in sessions_in_range(&conn, &snap, from, to, &roots) {
+        if hidden.contains(&s.app_id) {
+            continue;
+        }
         *totals.entry(s.app_id).or_insert(0) += s.end - s.start;
     }
     let mut out: Vec<(i64, i64)> = totals.into_iter().collect();
@@ -837,6 +890,7 @@ pub fn list_app_totals(state: State<Shared>) -> Result<Vec<(i64, i64)>> {
     let snap = state.snapshot.lock().unwrap().clone();
     let roots = app_roots(&conn);
 
+    let hidden = hidden_app_ids(&conn, &roots);
     let mut totals: HashMap<i64, i64> = HashMap::new();
     let mut stmt = conn
         .prepare("SELECT app_id, SUM(end_ts - start_ts) FROM sessions GROUP BY app_id")
@@ -845,19 +899,101 @@ pub fn list_app_totals(state: State<Shared>) -> Result<Vec<(i64, i64)>> {
         .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
         .map_err(err)?;
     for (app_id, secs) in rows.flatten() {
+        if hidden.contains(&app_id) {
+            continue;
+        }
         *totals.entry(root_of(&roots, app_id)).or_insert(0) += secs;
     }
     // The in-progress session isn't written until it ends.
     if snap.state == "active" {
         if let (Some(app_id), Some(s_start)) = (snap.app_id, snap.session_start) {
-            let live = (Local::now().timestamp() - s_start).max(0);
-            *totals.entry(root_of(&roots, app_id)).or_insert(0) += live;
+            if !hidden.contains(&app_id) {
+                let live = (Local::now().timestamp() - s_start).max(0);
+                *totals.entry(root_of(&roots, app_id)).or_insert(0) += live;
+            }
         }
     }
 
     let mut out: Vec<(i64, i64)> = totals.into_iter().collect();
     out.sort_by(|a, b| b.1.cmp(&a.1));
     Ok(out)
+}
+
+/// Hide or unhide an app. Presentation only — nothing is deleted and every
+/// total keeps counting its time.
+#[tauri::command]
+pub fn set_app_hidden(state: State<Shared>, app_id: i64, hidden: bool) -> Result<()> {
+    let conn = state.db.lock().unwrap();
+    conn.execute(
+        "UPDATE apps SET hidden = ?1 WHERE id = ?2",
+        params![hidden as i64, app_id],
+    )
+    .map_err(err)?;
+    Ok(())
+}
+
+/// Recomputes the tracker snapshot's running day total after rows are removed,
+/// so the header doesn't show a stale figure until the next 2s poll.
+fn resync_today_total(state: &State<Shared>) {
+    let conn = state.db.lock().unwrap();
+    let (start, _) = day_bounds(Local::now().date_naive());
+    let stored: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(MIN(end_ts, ?1 + 86400) - MAX(start_ts, ?1)), 0)
+             FROM sessions WHERE end_ts > ?1 AND start_ts < ?1 + 86400",
+            [start],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut snap = state.snapshot.lock().unwrap();
+    let live = if snap.state == "active" {
+        snap.session_start
+            .map(|s| (Local::now().timestamp() - s).max(0))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    snap.today_total_secs = stored + live;
+}
+
+/// Permanently deletes the given session rows. This is real data loss: the
+/// time disappears from every total, unlike hiding an app.
+#[tauri::command]
+pub fn delete_sessions(state: State<Shared>, session_ids: Vec<i64>) -> Result<i64> {
+    if session_ids.is_empty() {
+        return Ok(0);
+    }
+    let deleted = {
+        let conn = state.db.lock().unwrap();
+        let sql = format!(
+            "DELETE FROM sessions WHERE id IN ({})",
+            placeholders(session_ids.len())
+        );
+        let vals: Vec<SqlValue> = session_ids.iter().map(|i| (*i).into()).collect();
+        conn.execute(&sql, params_from_iter(vals)).map_err(err)? as i64
+    };
+    resync_today_total(&state);
+    Ok(deleted)
+}
+
+/// Permanently deletes every recorded session for an app, including anything
+/// merged into it. The app row itself stays so its category and merge
+/// settings survive if it is ever seen again.
+#[tauri::command]
+pub fn clear_app_history(state: State<Shared>, app_id: i64) -> Result<i64> {
+    let deleted = {
+        let conn = state.db.lock().unwrap();
+        let roots = app_roots(&conn);
+        let family = app_family(&roots, app_id);
+        let sql = format!(
+            "DELETE FROM sessions WHERE app_id IN ({})",
+            placeholders(family.len())
+        );
+        let vals: Vec<SqlValue> = family.iter().map(|i| (*i).into()).collect();
+        conn.execute(&sql, params_from_iter(vals)).map_err(err)? as i64
+    };
+    resync_today_total(&state);
+    Ok(deleted)
 }
 
 /// Attach `app_id` to `parent_id` (or detach with parent_id = None). Everything
@@ -1236,17 +1372,38 @@ pub fn get_streaks(state: State<Shared>) -> Result<Streaks> {
 }
 
 #[tauri::command]
-pub fn export_data(state: State<Shared>, format: String, path: String) -> Result<String> {
+pub fn export_data(
+    state: State<Shared>,
+    format: String,
+    path: String,
+    include_hidden: bool,
+) -> Result<String> {
     let conn = state.db.lock().unwrap();
+    // Hidden apps are left out unless explicitly asked for — an export is the
+    // one place their names would otherwise escape.
+    let roots = app_roots(&conn);
+    let hidden = if include_hidden {
+        HashSet::new()
+    } else {
+        hidden_app_ids(&conn, &roots)
+    };
+    let skip = if hidden.is_empty() {
+        String::new()
+    } else {
+        // ids come from our own table, so interpolating them is safe here
+        let ids: Vec<String> = hidden.iter().map(|i| i.to_string()).collect();
+        format!(" WHERE s.app_id NOT IN ({})", ids.join(","))
+    };
     let mut stmt = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT s.start_ts, s.end_ts, s.is_focus, s.window_title,
                     a.display_name, a.process_name, a.exe_path, c.name
              FROM sessions s
              JOIN apps a ON a.id = s.app_id
              LEFT JOIN categories c ON c.id = a.category_id
-             ORDER BY s.start_ts",
-        )
+             {skip}
+             ORDER BY s.start_ts"
+        ))
         .map_err(err)?;
 
     #[derive(Serialize)]

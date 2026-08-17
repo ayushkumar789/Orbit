@@ -36,6 +36,11 @@ export const api = {
     invoke<[number, number][]>("get_range_app_totals", { startDate, numDays }),
   setAppMerge: (appId: number, parentId: number | null) =>
     invoke<void>("set_app_merge", { appId, parentId }),
+  setAppHidden: (appId: number, hidden: boolean) =>
+    invoke<void>("set_app_hidden", { appId, hidden }),
+  deleteSessions: (sessionIds: number[]) =>
+    invoke<number>("delete_sessions", { sessionIds }),
+  clearAppHistory: (appId: number) => invoke<number>("clear_app_history", { appId }),
   setAppCategory: (appId: number, categoryId: number) =>
     invoke<void>("set_app_category", { appId, categoryId }),
   listCategories: () => invoke<CategoryOut[]>("list_categories"),
@@ -57,7 +62,7 @@ export const api = {
   startFocus: () => invoke<number>("start_focus"),
   stopFocus: () => invoke<void>("stop_focus"),
   getStreaks: () => invoke<Streaks>("get_streaks"),
-  exportData: (format: "csv" | "json", path: string) =>
-    invoke<string>("export_data", { format, path }),
+  exportData: (format: "csv" | "json", path: string, includeHidden = false) =>
+    invoke<string>("export_data", { format, path, includeHidden }),
   clearAllData: () => invoke<void>("clear_all_data"),
 };

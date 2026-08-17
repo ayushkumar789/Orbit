@@ -12,7 +12,8 @@ import { useOrbit } from "../lib/store";
  * merged into each app.
  */
 export function Apps({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
-  const { apps, catById, categories, theme, hideSystemApps, setSetting } = useOrbit();
+  const { apps, catById, categories, theme, hideSystemApps, setSetting, dataVersion } =
+    useOrbit();
   const [totals, setTotals] = useState<Map<number, number>>(new Map());
   const [search, setSearch] = useState("");
 
@@ -22,15 +23,18 @@ export function Apps({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
     load();
     const id = setInterval(load, 30_000);
     return () => clearInterval(id);
-  }, []);
+  }, [dataVersion]);
 
   const { groups, hiddenCount, total } = useMemo(() => {
     const q = search.trim().toLowerCase();
     // Only root apps are listed; merged rows are represented by their parent.
-    const roots = [...apps.values()].filter((a) => a.merged_into == null);
+    const roots = [...apps.values()].filter((a) => a.merged_into == null && !a.hidden);
     const hidden = roots.filter((a) => a.is_background).length;
     const visible = roots.filter((a) => {
       if (hideSystemApps && a.is_background) return false;
+      // An app whose history has been cleared keeps its row (so its category
+      // and merges survive if it's ever seen again) but has nothing to list.
+      if ((totals.get(a.id) ?? 0) <= 0) return false;
       if (q && !a.name.toLowerCase().includes(q) && !a.process_name.toLowerCase().includes(q))
         return false;
       return true;

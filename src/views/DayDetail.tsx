@@ -2,6 +2,7 @@ import { motion } from "framer-motion";
 import { useEffect, useMemo, useState } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { Card, CardLabel, gridStagger } from "../components/Card";
+import { ConfirmAction } from "../components/ConfirmAction";
 import { DateNav } from "../components/DateNav";
 import { DayRing } from "../components/DayRing";
 import { api } from "../lib/api";
@@ -19,10 +20,19 @@ export function DayDetail({
   onChangeDate: (d: string) => void;
   onOpenApp: (appId: number) => void;
 }) {
-  const { apps, catById, categories, theme } = useOrbit();
+  const { apps, catById, categories, theme, dataVersion, invalidate } = useOrbit();
   const [day, setDay] = useState<TodayData | null>(null);
   const [sessions, setSessions] = useState<TimelineSession[]>([]);
   const [loading, setLoading] = useState(true);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+
+  const toggle = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const isToday = date === todayISO();
   const focusColor = categories.find((c) => c.name === "Focus")?.color ?? "#A78BFA";
@@ -40,6 +50,7 @@ export function DayDetail({
       setLoading(false);
     };
     setLoading(true);
+    setSelected(new Set());
     load();
     // Only the current day keeps moving; history is settled.
     const t = isToday ? setInterval(load, 15_000) : undefined;
@@ -47,7 +58,7 @@ export function DayDetail({
       stale = true;
       if (t) clearInterval(t);
     };
-  }, [date, isToday]);
+  }, [date, isToday, dataVersion]);
 
   const ordered = useMemo(
     () => [...sessions].sort((a, b) => a.start - b.start),
@@ -132,13 +143,41 @@ export function DayDetail({
         </div>
 
         <Card className="col-span-12 p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <CardLabel>Every session</CardLabel>
-            <span className="text-[11px] text-[var(--mist)]">
-              {loading
-                ? "loading…"
-                : `${ordered.length} session${ordered.length === 1 ? "" : "s"}, oldest first`}
-            </span>
+            {selected.size > 0 ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono-num text-[12px] font-bold">
+                  {selected.size} selected ·{" "}
+                  {fmtDur(
+                    ordered
+                      .filter((s) => selected.has(s.id))
+                      .reduce((a, s) => a + (s.end - s.start), 0),
+                  )}
+                </span>
+                <button
+                  onClick={() => setSelected(new Set())}
+                  className="btn rounded-lg border border-[var(--line)] px-2.5 py-1 text-[11px] font-bold text-[var(--mist)] hover:text-[var(--text)]"
+                >
+                  Clear
+                </button>
+                <ConfirmAction
+                  label="Delete permanently"
+                  question={`Permanently delete ${selected.size} session${selected.size === 1 ? "" : "s"}? Totals will drop and this cannot be undone.`}
+                  onConfirm={async () => {
+                    await api.deleteSessions([...selected]);
+                    setSelected(new Set());
+                    await invalidate();
+                  }}
+                />
+              </div>
+            ) : (
+              <span className="text-[11px] text-[var(--mist)]">
+                {loading
+                  ? "loading…"
+                  : `${ordered.length} session${ordered.length === 1 ? "" : "s"}, oldest first`}
+              </span>
+            )}
           </div>
 
           {!loading && ordered.length === 0 && (
@@ -167,10 +206,15 @@ export function DayDetail({
                       <span className="h-px flex-1 bg-[var(--line)]" />
                     </div>
                   )}
-                  <button
-                    onClick={() => onOpenApp(s.app_id)}
-                    className="row-hover flex w-full items-center gap-3 px-2 py-2 text-left"
-                  >
+                  <div className="row-hover flex w-full items-center gap-3 px-2 py-2 text-left">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(s.id)}
+                      disabled={s.id < 0}
+                      onChange={() => toggle(s.id)}
+                      title={s.id >= 0 ? "Select for deletion" : "In progress — not saved yet"}
+                      className="h-3.5 w-3.5 shrink-0 accent-[var(--danger)] disabled:opacity-25"
+                    />
                     <span
                       className="h-8 w-1 shrink-0 rounded-full"
                       style={{ background: color }}
@@ -179,9 +223,12 @@ export function DayDetail({
                     <AppIcon icon={app?.icon ?? null} name={app?.name ?? "?"} size={24} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="truncate text-[13px] font-semibold">
+                        <button
+                          onClick={() => onOpenApp(s.app_id)}
+                          className="btn truncate text-left text-[13px] font-semibold"
+                        >
                           {app?.name ?? "Unknown app"}
-                        </span>
+                        </button>
                         {s.is_focus && (
                           <span className="shrink-0 rounded-full bg-[color-mix(in_oklab,var(--violet)_20%,transparent)] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[var(--violet)]">
                             focus
@@ -209,7 +256,7 @@ export function DayDetail({
                     <span className="font-mono-num w-[62px] shrink-0 text-right text-[12px] font-semibold">
                       {fmtDur(dur)}
                     </span>
-                  </button>
+                  </div>
                 </div>
               );
             })}

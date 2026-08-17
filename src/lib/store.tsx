@@ -37,6 +37,14 @@ interface OrbitStore {
    * everything that was tracked.
    */
   hideSystemApps: boolean;
+  /**
+   * Bumped whenever stored data is mutated (sessions deleted, an app hidden).
+   * Views that fetch their own slice list it as an effect dependency so they
+   * refetch at once instead of waiting out their polling interval.
+   */
+  dataVersion: number;
+  /** Refresh shared state and signal every view to refetch. */
+  invalidate: () => Promise<void>;
   setThemeSetting: (t: ThemeSetting) => void;
   setPaused: (p: boolean) => void;
   refreshAll: () => Promise<void>;
@@ -70,6 +78,7 @@ export function OrbitProvider({ children }: { children: React.ReactNode }) {
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
   const [paused, setPausedState] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
   const appsRef = useRef(apps);
   appsRef.current = apps;
 
@@ -140,6 +149,11 @@ export function OrbitProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshAll, refreshMeta]);
 
+  const invalidate = useCallback(async () => {
+    await refreshAll();
+    setDataVersion((v) => v + 1);
+  }, [refreshAll]);
+
   const setThemeSetting = useCallback((t: ThemeSetting) => {
     setThemeSettingState(t);
     api.setSetting("theme", t);
@@ -177,6 +191,8 @@ export function OrbitProvider({ children }: { children: React.ReactNode }) {
     themeSetting,
     paused,
     hideSystemApps,
+    dataVersion,
+    invalidate,
     setThemeSetting,
     setPaused,
     refreshAll,

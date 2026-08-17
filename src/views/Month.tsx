@@ -15,7 +15,7 @@ function monthStart(d: Date): Date {
 }
 
 export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
-  const { catById, theme } = useOrbit();
+  const { catById, theme, dataVersion } = useOrbit();
   const [days, setDays] = useState<DaySummary[]>([]);
   const [first, setFirst] = useState(() => monthStart(new Date()));
 
@@ -33,7 +33,7 @@ export function Month({ onOpenDay }: { onOpenDay: (date: string) => void }) {
     if (!isCurrentMonth) return;
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);
-  }, [first, daysInMonth, isCurrentMonth]);
+  }, [first, daysInMonth, isCurrentMonth, dataVersion]);
 
   const total = days.reduce((a, d) => a + d.total_secs, 0);
   const tracked = days.filter((d) => d.total_secs > 0).length;

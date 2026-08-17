@@ -27,6 +27,8 @@ export interface AppOut {
   merged_into: number | null;
   /** A Windows shell/host process rather than something deliberately used. */
   is_background: boolean;
+  /** Omitted from every list in the UI; its time still counts everywhere. */
+  hidden: boolean;
 }
 
 export interface CategoryOut {

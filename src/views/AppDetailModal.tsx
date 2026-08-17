@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { AppIcon } from "../components/AppIcon";
 import { CardLabel } from "../components/Card";
+import { ConfirmAction } from "../components/ConfirmAction";
 import { api } from "../lib/api";
 import { fmtClock, fmtDur, themedColor } from "../lib/format";
 import { useOrbit } from "../lib/store";
@@ -14,7 +15,7 @@ export function AppDetailModal({
   appId: number | null;
   onClose: () => void;
 }) {
-  const { apps, catById, categories, theme, refreshMeta } = useOrbit();
+  const { apps, catById, categories, theme, refreshMeta, invalidate, dataVersion } = useOrbit();
   const [detail, setDetail] = useState<AppDetail | null>(null);
 
   useEffect(() => {
@@ -22,7 +23,7 @@ export function AppDetailModal({
       setDetail(null);
       api.getAppDetail(appId).then(setDetail);
     }
-  }, [appId]);
+  }, [appId, dataVersion]);
 
   useEffect(() => {
     const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -164,6 +165,27 @@ export function AppDetailModal({
                   {detail ? fmtDur(detail.longest_ever) : "…"}
                 </span>
               </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[color-mix(in_oklab,var(--danger)_28%,var(--line))] px-4 py-3">
+              <div className="text-[12px]">
+                <div className="font-semibold text-[var(--danger)]">Clear history</div>
+                <div className="text-[11px] text-[var(--mist)]">
+                  erases every recorded session for {app.name} — totals drop permanently.
+                  To keep the time but stop seeing the name, hide it in Settings instead.
+                </div>
+              </div>
+              <ConfirmAction
+                label="Clear history"
+                question={`Permanently delete all ${app.name} history?`}
+                confirmLabel="Delete it all"
+                onConfirm={async () => {
+                  await api.clearAppHistory(app.id);
+                  await invalidate();
+                  const fresh = await api.getAppDetail(app.id);
+                  setDetail(fresh);
+                }}
+              />
             </div>
 
             {detail && detail.titles.length > 0 && (

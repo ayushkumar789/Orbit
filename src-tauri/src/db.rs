@@ -215,6 +215,17 @@ fn migrate(conn: &Connection) {
     // several rows. merged_into points a row at the app it really belongs to;
     // every UI aggregation resolves through it. Sessions keep pointing at the
     // row that was actually running, so exports stay literally true.
+    // Hiding is presentation-only: the app's sessions still count toward every
+    // total, they just stop being named anywhere in the UI. Deleting sessions
+    // is the separate, destructive operation.
+    if !has_column(conn, "apps", "hidden") {
+        conn.execute(
+            "ALTER TABLE apps ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .expect("add apps.hidden");
+    }
+
     if !has_column(conn, "apps", "merged_into") {
         conn.execute(
             "ALTER TABLE apps ADD COLUMN merged_into INTEGER REFERENCES apps(id)",
