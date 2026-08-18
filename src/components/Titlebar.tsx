@@ -5,7 +5,13 @@ import { useEffect, useState } from "react";
 
 const win = getCurrentWindow();
 
+/** macOS draws real traffic lights via native decorations, so the custom
+ *  Windows-style titlebar is Windows-only. */
+const IS_MAC = navigator.userAgent.includes("Mac");
+
 export function Titlebar() {
+  if (IS_MAC) return null;
+
   const { snapshot, paused, setPaused } = useOrbit();
   const focusStarted = snapshot.focus_started;
   const [, force] = useState(0);

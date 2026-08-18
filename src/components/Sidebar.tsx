@@ -89,6 +89,18 @@ const NAV: {
     ),
   },
   {
+    id: "merge",
+    label: "Merge",
+    color: "#F5B85B",
+    icon: (c) => (
+      <svg width="17" height="17" viewBox="0 0 18 18" fill="none">
+        <path d="M3 4h3.2c1.1 0 2 .5 2.6 1.4L11 9.4c.6.9 1.5 1.4 2.6 1.4H16" stroke={c} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M3 14h3.2c1.1 0 2-.5 2.6-1.4l.5-.8" stroke={c} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" opacity="0.55" />
+        <path d="M13.4 8.8l2.4 2-2.4 2" stroke={c} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ),
+  },
+  {
     id: "settings",
     label: "Settings",
     color: "#7DD3FC",

@@ -12,10 +12,23 @@ import { useOrbit } from "../lib/store";
  * merged into each app.
  */
 export function Apps({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
-  const { apps, catById, categories, theme, hideSystemApps, setSetting, dataVersion } =
+  const { apps, catById, categories, theme, hideSystemApps, setSetting, dataVersion, invalidate } =
     useOrbit();
   const [totals, setTotals] = useState<Map<number, number>>(new Map());
   const [search, setSearch] = useState("");
+  const [hiding, setHiding] = useState<number | null>(null);
+
+  // Same call the Merge page makes — hiding is presentation-only, so every
+  // view has to re-read once it changes.
+  const hide = async (appId: number) => {
+    setHiding(appId);
+    try {
+      await api.setAppHidden(appId, true);
+      await invalidate();
+    } finally {
+      setHiding(null);
+    }
+  };
 
   useEffect(() => {
     const load = () =>
@@ -129,11 +142,16 @@ export function Apps({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
               </div>
               <div className="mt-3 flex flex-col gap-1">
                 {g.list.map(({ app, secs }) => (
-                  <button
+                  // A row, not a button: the hide control is a button of its
+                  // own and can't be nested inside another one.
+                  <div
                     key={app.id}
-                    onClick={() => onOpenApp(app.id)}
-                    className="row-hover flex items-center gap-3 px-2 py-2 text-left"
+                    className="row-hover group flex items-center gap-3 px-2 py-2 text-left"
                   >
+                    <button
+                      onClick={() => onOpenApp(app.id)}
+                      className="btn flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
                     <AppIcon icon={app.icon} name={app.name} size={26} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
@@ -152,7 +170,16 @@ export function Apps({ onOpenApp }: { onOpenApp: (appId: number) => void }) {
                         />
                       </div>
                     </div>
-                  </button>
+                    </button>
+                    <button
+                      onClick={() => hide(app.id)}
+                      disabled={hiding === app.id}
+                      title={`Hide ${app.name} from every list. Its time still counts toward all totals.`}
+                      className="btn shrink-0 rounded-lg border border-[var(--line)] px-2.5 py-1 text-[11px] font-semibold text-[var(--mist)] opacity-0 transition-opacity hover:text-[var(--text)] focus-visible:opacity-100 group-hover:opacity-100 disabled:opacity-40"
+                    >
+                      {hiding === app.id ? "Hiding…" : "Hide"}
+                    </button>
+                  </div>
                 ))}
               </div>
             </Card>

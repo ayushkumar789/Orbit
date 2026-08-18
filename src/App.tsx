@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { AmbientBackground } from "./components/AmbientBackground";
+import { PermissionGate } from "./components/PermissionGate";
 import { Sidebar } from "./components/Sidebar";
 import { Titlebar } from "./components/Titlebar";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -12,6 +13,7 @@ import { AppDetailModal } from "./views/AppDetailModal";
 import { Apps } from "./views/Apps";
 import { DayDetail } from "./views/DayDetail";
 import { Insights } from "./views/Insights";
+import { Merge } from "./views/Merge";
 import { Month } from "./views/Month";
 import { Settings } from "./views/Settings";
 import { Timeline } from "./views/Timeline";
@@ -27,6 +29,7 @@ const TITLES: Record<Exclude<View, "day" | "month">, string> = {
   apps: "Apps",
   insights: "Insights",
   timeline: "Timeline",
+  merge: "Merge",
   settings: "Settings",
 };
 
@@ -84,6 +87,7 @@ export default function App() {
     <div className="relative flex h-full flex-col">
       <AmbientBackground paused={animPaused} hidden={hidden} />
       <Titlebar />
+      <PermissionGate>
       <div className="relative z-10 flex min-h-0 flex-1">
         <Sidebar
           view={view}
@@ -125,11 +129,13 @@ export default function App() {
               {view === "timeline" && (
                 <Timeline onOpenDay={openDay} onOpenApp={setDetailApp} />
               )}
+              {view === "merge" && <Merge />}
               {view === "settings" && <Settings />}
             </motion.div>
           </AnimatePresence>
         </main>
       </div>
+      </PermissionGate>
       <AppDetailModal appId={detailApp} onClose={() => setDetailApp(null)} />
     </div>
   );

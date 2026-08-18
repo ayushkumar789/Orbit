@@ -132,4 +132,5 @@ export type View =
   | "apps"
   | "insights"
   | "timeline"
+  | "merge"
   | "settings";

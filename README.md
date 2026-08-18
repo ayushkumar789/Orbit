@@ -2,7 +2,7 @@
 
 A native, local-first screen-time tracker for Windows — see exactly where your day went, without sending a single byte of it anywhere else.
 
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0B0F19?style=flat-square)
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-0B0F19?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-5EEAD4?style=flat-square)
 ![stack](https://img.shields.io/badge/stack-Tauri%20%2B%20Rust%20%2B%20React-A78BFA?style=flat-square)
 
@@ -53,6 +53,75 @@ Grab the latest installer from the [Releases page](https://github.com/ayushkumar
 Windows SmartScreen may flag the installer as coming from an unrecognized publisher, since it
 isn't code-signed. Click **More info → Run anyway**. You're welcome to read the source and build
 it yourself instead if you'd rather not take that on faith.
+
+## macOS
+
+Orbit runs on macOS 11 and later, as a universal build covering both Apple Silicon and Intel.
+
+### Install
+
+Download `Orbit_<version>_universal.dmg` from the
+[Releases page](https://github.com/ayushkumar789/Orbit/releases/latest), open it, and drag Orbit
+to Applications.
+
+### First launch: getting past the "unidentified developer" warning
+
+Orbit is not signed with an Apple Developer certificate (those cost $99/year), so macOS blocks it
+the first time. This is expected, and it only has to be done once.
+
+**The easy way:**
+
+1. Open your **Applications** folder.
+2. **Right-click** (or Control-click) **Orbit** → choose **Open**.
+   Double-clicking will *not* work here — the right-click menu is what gives you the option to
+   continue.
+3. A dialog appears saying macOS can't verify the developer. Click **Open**.
+
+That's it. macOS remembers the choice, so from then on Orbit opens normally.
+
+**If you don't see an "Open" button**, macOS Sequoia (15) and later sometimes hide it:
+
+1. Try to open Orbit once (double-click). It will be blocked.
+2. Open **System Settings → Privacy & Security**.
+3. Scroll down — there will be a message about Orbit being blocked, with an
+   **Open Anyway** button. Click it, then confirm.
+
+**Last resort, using Terminal.** Only needed if neither of the above works. Open Terminal
+(Applications → Utilities) and paste this, then press Return:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Orbit.app
+```
+
+This removes the "downloaded from the internet" flag that triggers the warning. It affects only
+Orbit. If you moved Orbit somewhere other than Applications, change the path to match.
+
+### Permissions
+
+macOS keeps active-app information behind permissions, so Orbit asks for two on first run and
+explains what each is for before macOS shows its own dialog:
+
+- **Accessibility** — *required.* Lets Orbit see which app is in front. Without it there is
+  nothing to track.
+- **Screen Recording** — *optional.* Only used to read the **title** of the active window, so you
+  can tell one document or tab from another. Orbit tracks apps and time perfectly well without
+  it, and it never records or captures your screen.
+
+Grant them in **System Settings → Privacy & Security**. If Orbit was running when you granted
+them, quit and reopen it.
+
+### Building from source on macOS
+
+```bash
+npm install
+npm run tauri dev          # run it
+npm run tauri build -- --target universal-apple-darwin --bundles dmg
+```
+
+The `.dmg` lands in `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`.
+
+CI builds this automatically on every push to `main` and on release tags — see
+`.github/workflows/macos-build.yml`.
 
 ## Privacy
 
