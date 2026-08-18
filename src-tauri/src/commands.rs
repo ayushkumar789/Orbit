@@ -1485,3 +1485,34 @@ pub fn clear_all_data(state: State<Shared>) -> Result<()> {
         .map_err(err)?;
     Ok(())
 }
+
+// ---------- platform permissions ----------
+
+#[derive(Serialize)]
+pub struct PermissionStatus {
+    /// Empty on Windows, and on a macOS install the user has already approved.
+    pub missing: Vec<crate::platform::PermissionGap>,
+    /// True when tracking cannot see the foreground app at all.
+    pub blocking: bool,
+}
+
+/// What the OS still needs the user to grant before tracking works properly.
+#[tauri::command]
+pub fn get_permission_status() -> PermissionStatus {
+    let missing = crate::platform::missing_permissions();
+    PermissionStatus {
+        blocking: missing.contains(&crate::platform::PermissionGap::Accessibility),
+        missing,
+    }
+}
+
+#[tauri::command]
+pub fn open_permission_settings(gap: String) -> Result<()> {
+    let gap = match gap.as_str() {
+        "accessibility" => crate::platform::PermissionGap::Accessibility,
+        "screen_recording" => crate::platform::PermissionGap::ScreenRecording,
+        other => return Err(format!("unknown permission: {other}")),
+    };
+    crate::platform::open_permission_settings(gap);
+    Ok(())
+}

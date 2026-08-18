@@ -1,19 +1,29 @@
-//! Resolves a process exe into a human display name (version-info FileDescription)
-//! and a base64 PNG of its icon.
+//! Resolves a running app into a human display name and a base64 PNG icon.
+//!
+//! How that is done is entirely platform-specific — PE version info and shell
+//! icons on Windows, the .app bundle on macOS — so `resolve` dispatches and the
+//! rest of the codebase never has to care.
 
+#[cfg(target_os = "windows")]
 use base64::Engine;
+#[cfg(target_os = "windows")]
 use windows::core::PCWSTR;
+#[cfg(target_os = "windows")]
 use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
     DIB_RGB_COLORS,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::Shell::{
     SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES,
 };
+#[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
 pub struct AppInfo {
@@ -21,6 +31,19 @@ pub struct AppInfo {
     pub icon: Option<String>,
 }
 
+#[cfg(target_os = "macos")]
+pub fn resolve(exe_path: &str, process_name: &str) -> AppInfo {
+    crate::appinfo_macos::resolve(exe_path, process_name)
+}
+
+/// The generic-icon probe is a Windows shell concept; macOS bundles either have
+/// an icon or they don't.
+#[cfg(target_os = "macos")]
+pub fn generic_icon_base64() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "windows")]
 pub fn resolve(exe_path: &str, process_name: &str) -> AppInfo {
     // Packaged (MSIX/Store) apps carry no version info and their exe usually
     // has no icon resource, so the shell hands back the generic one. Their
@@ -47,6 +70,7 @@ pub fn resolve(exe_path: &str, process_name: &str) -> AppInfo {
 
 /// The icon the shell returns for an executable it can't read anything from.
 /// Resolved once, then compared against so those blanks become `None`.
+#[cfg(target_os = "windows")]
 fn generic_exe_icon() -> &'static Option<Vec<u8>> {
     static GENERIC: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
     GENERIC.get_or_init(|| {
@@ -72,18 +96,21 @@ fn generic_exe_icon() -> &'static Option<Vec<u8>> {
     })
 }
 
+#[cfg(target_os = "windows")]
 fn is_generic_shell_icon(png: &[u8]) -> bool {
     generic_exe_icon().as_deref().is_some_and(|g| g == png)
 }
 
 /// The generic icon as stored in the database, so existing rows that captured
 /// it before this fallback existed can be recognised and cleared.
+#[cfg(target_os = "windows")]
 pub fn generic_icon_base64() -> Option<String> {
     generic_exe_icon()
         .as_deref()
         .map(|png| base64::engine::general_purpose::STANDARD.encode(png))
 }
 
+#[cfg(target_os = "windows")]
 struct PackagedInfo {
     display_name: Option<String>,
     icon_png: Option<Vec<u8>>,
@@ -93,6 +120,7 @@ struct PackagedInfo {
 /// logo. Deliberately a hand-rolled tag scan rather than a full XML parser:
 /// we need two well-known elements from a file we control the shape of, and
 /// this keeps a dependency out of the tracker's first-sight path.
+#[cfg(target_os = "windows")]
 fn packaged_app_info(exe_path: &str) -> Option<PackagedInfo> {
     let root = package_root(exe_path)?;
     let manifest = std::fs::read_to_string(root.join("AppxManifest.xml")).ok()?;
@@ -158,6 +186,7 @@ fn packaged_app_info(exe_path: &str) -> Option<PackagedInfo> {
 
 /// The package directory for an exe under WindowsApps / SystemApps, i.e. the
 /// first ancestor that actually holds an AppxManifest.xml.
+#[cfg(target_os = "windows")]
 fn package_root(exe_path: &str) -> Option<std::path::PathBuf> {
     let lower = exe_path.to_lowercase();
     if !lower.contains(r"\windowsapps\") && !lower.contains(r"\systemapps\") {
@@ -177,6 +206,7 @@ fn package_root(exe_path: &str) -> Option<std::path::PathBuf> {
 /// targetsize- variants (`AppList.png` -> `AppList.targetsize-256.png`), so
 /// take the largest non-light-theme variant — white-on-transparent "unplated
 /// light" art would vanish against a dark UI.
+#[cfg(target_os = "windows")]
 fn best_logo_asset(root: &std::path::Path, logo: &str) -> Option<Vec<u8>> {
     let rel = logo.replace('/', "\\");
     let full = root.join(&rel);
@@ -210,6 +240,7 @@ fn best_logo_asset(root: &std::path::Path, logo: &str) -> Option<Vec<u8>> {
 }
 
 /// Each `<Application …>…</Application>` element in a manifest, as raw slices.
+#[cfg(target_os = "windows")]
 fn application_blocks(xml: &str) -> Vec<&str> {
     const OPEN: &str = "<Application";
     let mut out = Vec::new();
@@ -245,6 +276,7 @@ fn application_blocks(xml: &str) -> Vec<&str> {
 }
 
 /// Value of `attr` on the first `<tag ...>` found.
+#[cfg(target_os = "windows")]
 fn tag_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
     let start = xml.find(&format!("<{tag}"))?;
     let rest = &xml[start..];
@@ -257,6 +289,7 @@ fn tag_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
 }
 
 /// Text content of the first `<tag>…</tag>`.
+#[cfg(target_os = "windows")]
 fn tag_text(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let start = xml.find(&open)? + open.len();
@@ -265,7 +298,7 @@ fn tag_text(xml: &str, tag: &str) -> Option<String> {
     Some(rest[..end].trim().to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 mod tests {
     use super::*;
 
@@ -329,6 +362,7 @@ mod tests {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn clean_process_name(name: &str) -> String {
     let base = name.trim_end_matches(".exe").replace(['_', '-'], " ");
     base.split_whitespace()
@@ -343,10 +377,12 @@ fn clean_process_name(name: &str) -> String {
         .join(" ")
 }
 
+#[cfg(target_os = "windows")]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(target_os = "windows")]
 fn file_description(exe_path: &str) -> Option<String> {
     unsafe {
         let path = wide(exe_path);
@@ -415,6 +451,7 @@ fn file_description(exe_path: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "windows")]
 fn extract_icon_png(exe_path: &str) -> Option<Vec<u8>> {
     unsafe {
         let path = wide(exe_path);
@@ -435,6 +472,7 @@ fn extract_icon_png(exe_path: &str) -> Option<Vec<u8>> {
     }
 }
 
+#[cfg(target_os = "windows")]
 unsafe fn icon_to_png(hicon: HICON) -> Option<Vec<u8>> {
     let mut info = ICONINFO::default();
     GetIconInfo(hicon, &mut info).ok()?;
@@ -534,6 +572,7 @@ unsafe fn icon_to_png(hicon: HICON) -> Option<Vec<u8>> {
     result
 }
 
+#[cfg(target_os = "windows")]
 fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     {

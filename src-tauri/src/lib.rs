@@ -1,6 +1,9 @@
 mod appinfo;
+#[cfg(target_os = "macos")]
+mod appinfo_macos;
 mod commands;
 mod db;
+mod platform;
 mod tracker;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -68,7 +71,10 @@ pub fn run() {
             .title("Orbit")
             .inner_size(1280.0, 820.0)
             .min_inner_size(980.0, 660.0)
-            .decorations(false)
+            // Windows draws its own traffic lights in the custom titlebar;
+            // macOS already provides real ones, so use the native chrome there
+            // rather than shipping a second, fake set.
+            .decorations(cfg!(target_os = "macos"))
             .center();
             #[cfg(debug_assertions)]
             {
@@ -174,6 +180,8 @@ pub fn run() {
             commands::get_range_app_totals,
             commands::set_app_merge,
             commands::set_app_hidden,
+            commands::get_permission_status,
+            commands::open_permission_settings,
             commands::delete_sessions,
             commands::clear_app_history,
             commands::set_app_category,

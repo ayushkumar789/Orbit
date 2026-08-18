@@ -2,6 +2,9 @@
 //! writes them to SQLite on app/title switches and idle transitions.
 
 use crate::db;
+// Everything OS-specific lives behind this one module, so the session state
+// machine below is identical on every platform.
+use crate::platform;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -9,16 +12,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
-use windows::Win32::Foundation::{CloseHandle, HWND};
-use windows::Win32::System::SystemInformation::GetTickCount;
-use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
-};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-};
 
 pub const POLL_SECS: u64 = 2;
 const MIN_SESSION_SECS: i64 = 2;
@@ -68,66 +61,6 @@ fn local_midnight_ts() -> i64 {
         .timestamp()
 }
 
-struct Foreground {
-    exe_path: String,
-    process_name: String,
-    title: String,
-}
-
-fn foreground_window() -> Option<Foreground> {
-    unsafe {
-        let hwnd: HWND = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return None;
-        }
-        let mut title_buf = [0u16; 512];
-        let tlen = GetWindowTextW(hwnd, &mut title_buf);
-        let title = String::from_utf16_lossy(&title_buf[..tlen.max(0) as usize]);
-
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut path_buf = [0u16; 1024];
-        let mut len = path_buf.len() as u32;
-        let res = QueryFullProcessImageNameW(
-            handle,
-            PROCESS_NAME_WIN32,
-            windows::core::PWSTR(path_buf.as_mut_ptr()),
-            &mut len,
-        );
-        CloseHandle(handle).ok();
-        res.ok()?;
-        let exe_path = String::from_utf16_lossy(&path_buf[..len as usize]);
-        let process_name = std::path::Path::new(&exe_path)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "unknown".into());
-        Some(Foreground {
-            exe_path,
-            process_name,
-            title,
-        })
-    }
-}
-
-fn idle_seconds() -> u64 {
-    unsafe {
-        let mut lii = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        if GetLastInputInfo(&mut lii).as_bool() {
-            let now = GetTickCount();
-            (now.wrapping_sub(lii.dwTime) as u64) / 1000
-        } else {
-            0
-        }
-    }
-}
-
 fn flush(conn: &Connection, cur: &Current, end_ts: i64) {
     if end_ts - cur.start >= MIN_SESSION_SECS {
         db::insert_session(conn, cur.app_id, &cur.title, cur.start, end_ts, cur.is_focus);
@@ -160,7 +93,7 @@ fn run(app: AppHandle) {
         let midnight = local_midnight_ts();
         let paused = state.paused.load(Ordering::Relaxed);
         let idle_limit = state.idle_threshold_secs.load(Ordering::Relaxed);
-        let idle = idle_seconds();
+        let idle = platform::idle_seconds();
         let focus_started = *state.focus_started.lock().unwrap();
 
         let mut snap = Snapshot {
@@ -184,7 +117,7 @@ fn run(app: AppHandle) {
             }
             snap.state = "idle".into();
         } else {
-            match foreground_window() {
+            match platform::foreground_window() {
                 Some(fg) => {
                     let switched = match &current {
                         Some(cur) => {

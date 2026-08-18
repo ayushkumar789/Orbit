@@ -32,6 +32,15 @@ tauri-plugin-process = "2.3.1"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# objc2-app-kit gates every class behind its own feature, so the ones the
+# tracker touches have to be named explicitly.
+icns = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWorkspace", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL"] }
+plist = "1"
+
 [dependencies.windows]
 version = "0.58"
 features = [
