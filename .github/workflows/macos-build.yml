@@ -5,6 +5,7 @@ name: macOS build
 on:
   push:
     tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
   pull_request:
     paths:
