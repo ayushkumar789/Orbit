@@ -1,6 +1,6 @@
 [package]
 name = "orbit"
-version = "0.7.0"
+version = "0.8.0"
 description = "Orbit — a local, private digital wellbeing tracker for Windows"
 authors = ["Ayush Kumar Panigrahi"]
 edition = "2021"
